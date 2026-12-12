@@ -3104,6 +3104,16 @@ class SettingsRepository(private val context: Context, private val localeStore: 
         }
     }
 
+    /** Apply both live controls in one transaction, leaving playlist overrides intact. */
+    suspend fun setLivePreset(mode: LiveLatency, prerollSecs: Int) {
+        require(prerollSecs in LiveBuffer.PREROLL_CHOICES)
+        context.dataStore.edit {
+            it[Keys.LIVE_LATENCY_MODE] = mode.name
+            it[Keys.LIVE_LATENCY_RESET_416] = true
+            it[Keys.LIVE_PREROLL_SECS] = prerollSecs
+        }
+    }
+
     suspend fun setLiveLatencyMode(name: String) {
         context.dataStore.edit {
             it[Keys.LIVE_LATENCY_MODE] = name

@@ -44,7 +44,9 @@ class LiveTuneControllerTest {
         /** mpv's release wait runs out with the stream still held (a core stuck in a network read). */
         var mpvReleaseTimesOut = false
 
+        var lastRequest: LiveRequest? = null
         override fun exoPlay(url: String, muted: Boolean, request: LiveRequest) {
+            lastRequest = request
             exoUrl = url
             exoFailed = false // a new load clears the engine's error, as the real one does
             log += "exo:$url"
@@ -279,6 +281,22 @@ class LiveTuneControllerTest {
         assertEquals(12_000L, LiveTuneController.budgetStartAfterFailedCopy(0L, 12_000L, 10_000L))
         // "Never": no budget to protect.
         assertEquals(0L, LiveTuneController.budgetStartAfterFailedCopy(0L, 12_000L, LiveLadder.NO_BUDGET))
+    }
+
+    @Test
+    fun `preview skips global prebuffer and promotion reuses the same connection`() = runTest {
+        val engines = FakeEngines()
+        val c = controller(engines, FakeHost(this))
+        val ch = channel(9)
+        c.preview(ch, muted = false)
+        runCurrent()
+        assertEquals(0, engines.lastRequest?.prerollSecs)
+        c.expectPromotion(ch)
+        c.tune(ch)
+        runCurrent()
+        assertEquals(1, engines.log.count { it.startsWith("exo:") })
+        assertTrue(engines.log.contains("exo-unmute"))
+        c.stop()
     }
 
     @Test

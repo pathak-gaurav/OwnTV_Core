@@ -24,7 +24,7 @@ class LiveBufferTest {
         val lc = LiveBuffer.loadControlFor(bufferSecs = null, prerollSecs = LiveBuffer.PREROLL_OFF)
         assertEquals(8_000, lc.minBufferMs)
         assertEquals(10_000, lc.maxBufferMs)
-        assertEquals(LiveBuffer.DEFAULT_START_MS, lc.bufferForPlaybackMs)
+        assertEquals(350, lc.bufferForPlaybackMs)
         assertEquals(4_000, lc.bufferForPlaybackAfterRebufferMs)
     }
 

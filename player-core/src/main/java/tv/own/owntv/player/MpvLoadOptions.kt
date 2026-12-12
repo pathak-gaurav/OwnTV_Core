@@ -171,10 +171,11 @@ internal object MpvLoadOptions {
             set("demuxer-lavf-analyzeduration", "1.0") // ~1s keeps HDR/colorspace detection safe
         }
         set("demuxer-lavf-o", demuxerOptions)
-        // A catch-up asked for as HLS: the timeshift server builds the whole playlist before it answers
-        // (seconds per request on a long programme), so FFmpeg is told the format instead of reading the
-        // address once more to detect it. Set on every load so it never outlives the archive.
-        set("demuxer-lavf-format", if (i.archive && effectiveHls) "hls" else "")
+        // Avoid a format-detection read for explicit HTTP playlists. Keep full stream
+        // analysis for HDR and audio. A host-level redirect guess is too weak to force HLS.
+        val manifest = LiveStreamQuirks.isExplicitHlsUrl(i.url) &&
+            (lower.startsWith("https://") || lower.startsWith("http://"))
+        set("demuxer-lavf-format", if (manifest || (i.archive && effectiveHls)) "hls" else "")
         val diagnostic = "mpv_open hls=$effectiveHls live=${i.live} probe=${if (trim) "trimmed" else "full"} tolerant=${i.tolerant} " +
             "demuxerLavfO=\"$demuxerOptions\" streamLavfO=\"$streamLavfO\""
         return Result(options, effectiveHls, trim, bufferLog, diagnostic)

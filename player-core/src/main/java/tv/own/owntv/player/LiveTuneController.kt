@@ -372,7 +372,7 @@ class LiveTuneController(
                 if (blockedBySingleSession(url, channel)) return@launch
                 exoStalkerCmd = channel.streamUrl
                 setReconnect(channel, source)
-                exoPlay(channel, url, muted, request(channel, source))
+                exoPlay(channel, url, muted, previewRequest(channel, source))
                 return@launch
             }
             val url = exoUrlFor(channel, source)
@@ -383,7 +383,7 @@ class LiveTuneController(
             }
             exoStalkerCmd = null
             setReconnect(null, null)
-            exoPlay(channel, url, muted, request(channel, source))
+            exoPlay(channel, url, muted, previewRequest(channel, source))
         }
     }
 
@@ -1154,6 +1154,13 @@ class LiveTuneController(
                 }
             },
         )
+    }
+
+    // A browsing preview can be promoted without a second open. Start it promptly even
+    // when a long global pre-buffer is set, but keep explicit playlist choices and depth.
+    private fun previewRequest(channel: ChannelEntity, source: SourceEntity?): LiveRequest {
+        val request = request(channel, source)
+        return if (request.prerollSecs == null) request.copy(prerollSecs = LiveBuffer.PREROLL_OFF) else request
     }
 
     private fun request(channel: ChannelEntity, source: SourceEntity?) = LiveRequest(

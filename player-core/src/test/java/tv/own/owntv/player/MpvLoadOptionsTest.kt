@@ -67,6 +67,18 @@ class MpvLoadOptionsTest {
     }
 
     @Test
+    fun `explicit playlists skip format detection but retain stream analysis`() {
+        for (live in listOf(true, false)) {
+            val opts = MpvLoadOptions.of(input(url = "https://example.test/film.M3U8?token=123", live = live))
+            assertEquals("hls", opts.value("demuxer-lavf-format"))
+            assertEquals("0", opts.value("demuxer-lavf-analyzeduration"))
+            assertFalse(opts.trimmed)
+        }
+        assertEquals("", MpvLoadOptions.of(input(knownHlsHost = true)).value("demuxer-lavf-format"))
+        assertEquals("", MpvLoadOptions.of(input(url = "file:///local.m3u8", live = false)).value("demuxer-lavf-format"))
+    }
+
+    @Test
     fun `options are set in the order the player always used`() {
         assertEquals(
             listOf(
@@ -113,7 +125,7 @@ class MpvLoadOptionsTest {
         // and FFmpeg is told it is HLS rather than reading the slow playlist once more to find out.
         assertEquals("hls", hls.value("demuxer-lavf-format"))
         assertEquals("", r.value("demuxer-lavf-format"))
-        assertEquals("", MpvLoadOptions.of(input(url = "http://panel.example/live/u/p/1.m3u8")).value("demuxer-lavf-format"))
+        assertEquals("hls", MpvLoadOptions.of(input(url = "http://panel.example/live/u/p/1.m3u8")).value("demuxer-lavf-format"))
         assertTrue(r.bufferLog!!.startsWith("film_buffer"))
     }
 

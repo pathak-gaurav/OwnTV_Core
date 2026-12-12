@@ -65,7 +65,8 @@ object LiveBuffer {
     const val BALANCED_SECS = 8
     private const val IDLE_WINDOW_SECS = 2
 
-    const val DEFAULT_START_MS = 1_000
+    // Ask for the first picture early. Recovery still uses the deeper refill threshold.
+    const val DEFAULT_START_MS = 350
     const val DEFAULT_RESTART_MS = 4_000
 
     /** Keep channel changes fast. After starvation, refill up to half the live depth.

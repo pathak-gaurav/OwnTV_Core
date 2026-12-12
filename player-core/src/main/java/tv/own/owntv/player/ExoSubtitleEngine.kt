@@ -706,7 +706,8 @@ class ExoSubtitleEngine(
         val builtTargetBytes = filmTargetBytes()
         android.util.Log.i(TAG, "film_buffer max=${maxBufferMs}ms bytes=$builtTargetBytes bitrateHint=${lastFilmBitrateBps ?: -1} heapClassMb=$heapClassMb")
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(minBufferMs, maxBufferMs, 2_500, 5_000)
+            // Start a film with a short lead, but keep the five-second refill after an underrun.
+            .setBufferDurationsMs(minBufferMs, maxBufferMs, 750, 5_000)
             // Durations alone are not a memory bound: at 120 s (the top RAM tier) a 4K stream can ask the
             // allocator for hundreds of MB before the duration target is met, and a TV app dies long
             // before that. Media3's own default is derived from the duration, so scale with the same

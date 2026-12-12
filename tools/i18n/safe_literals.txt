@@ -3337,7 +3337,7 @@
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	title
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	ts
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	udp
-2	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	video/*
+3	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	video/*
 1	mime	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	video/mp2t
 2	mime	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	video/mp4
 1	technical	core/src/main/java/tv/own/owntv/core/player/FfmpegAudioSetting.kt	ffmpeg_audio
@@ -6221,6 +6221,7 @@
 1	log	core/src/main/java/tv/own/owntv/core/sync/work/LocalAutoSyncStarter.kt	foreground
 1	log	core/src/main/java/tv/own/owntv/core/sync/work/LocalAutoSyncStarter.kt	network
 1	log	core/src/main/java/tv/own/owntv/core/sync/work/LocalAutoSyncWorker.kt	hourly
+1	technical	core/src/main/java/tv/own/owntv/core/sync/work/PlaylistRefreshWorker.kt	owntv-periodic-catalog-check
 1	log	core/src/main/java/tv/own/owntv/core/sync/work/TrendingRefreshWorker.kt	Finished sourceId=$sourceId outcome=${outcome.diagnosticName()}
 1	log	core/src/main/java/tv/own/owntv/core/sync/work/TrendingRefreshWorker.kt	TrendingRefreshWorker
 1	log	core/src/main/java/tv/own/owntv/core/sync/work/TrendingRefreshWorker.kt	Unexpected refresh failure sourceId=$sourceId; preserving snapshot
@@ -6647,6 +6648,7 @@
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	UTF-8
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	User-Agent
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	Weather fetch failed: $msg
+1	protocol	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	apparent_temperature
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	city
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	current
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	geo no match
@@ -6838,6 +6840,8 @@
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	film_buffer max=${maxBufferMs}ms bytes=$builtTargetBytes bitrateHint=${lastFilmBitrateBps ?: -1} heapClassMb=$heapClassMb
 3	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	hardware
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	hevc
+1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	http://
+1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	https://
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	kind unknown
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	mp4v-es
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	mpeg2
@@ -7236,13 +7240,12 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvAudioChannels.kt	stereo
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadCommand.kt	%.3f
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadCommand.kt	absolute
+1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadCommand.kt	absolute+keyframes
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadCommand.kt	none
-1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadCommand.kt	seek
+2	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadCommand.kt	seek
 2	empty	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	\0
 1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	.m3u8
 1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	/timeshift/
-1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	http://
-1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	https://
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	0
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	1.0
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	1000000
@@ -7268,6 +7271,8 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	framedrop
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	full
 1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	hls
+1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	http://
+1	protocol	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	https://
 1	log	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	live_buffer preroll=${i.prerollSecs}s readahead=${live.readahead} cache=${live.cache} latency=${i.liveBufferSecs ?: -1} net=${networkTimeout}s
 1	log	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	mpv_open hls=$effectiveHls live=${i.live} probe=${if (trim) "trimmed" else "full"} tolerant=${i.tolerant}
 1	technical	player-core/src/main/java/tv/own/owntv/player/MpvLoadOptions.kt	network-timeout
@@ -7308,6 +7313,7 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	.ts
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	/sdk_
 3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	0
+1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	1
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	10
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	12
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	150
@@ -7405,7 +7411,7 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	c2.android
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-pause-initial
-1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-pause-wait
+3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-pause-wait
 2	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-secs
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache=${getPropertyString("demuxer-cache-duration")}s
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache=${m.getPropertyString("demuxer-cache-duration")}s
@@ -7504,6 +7510,8 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hlg
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http-header-fields
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http-proxy
+1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http://
+1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	https://
 1	regex	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http|error|fail|refus|timed out|unrecogn|cannot|no such|invalid|denied|forbidden|not found|
 3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hwdec
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hwdec-codecs
@@ -7981,5 +7989,3 @@
 1	log	player-core/src/main/java/tv/own/owntv/player/VolumeBoost.kt	volume boost failed: ${it.javaClass.simpleName}
 1	log	player-core/src/main/java/tv/own/owntv/player/VolumeBoost.kt	volume boost unavailable: ${it.javaClass.simpleName}
 1	log	player-core/src/main/java/tv/own/owntv/player/ZapTiming.kt	(zap key press to first frame ${it}ms)
-1	protocol	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	apparent_temperature
-1	technical	core/src/main/java/tv/own/owntv/core/sync/work/PlaylistRefreshWorker.kt	owntv-periodic-catalog-check

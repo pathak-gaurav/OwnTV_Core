@@ -44,6 +44,9 @@ class ExternalPlayerLauncher(private val context: Context) {
         startPositionMs: Long = 0L,
     ): Boolean = launch(url, title, subtitle, userAgent, httpHeaders, startPositionMs, audio = false)
 
+    fun choose(url: String, title: String?, subtitle: String?, userAgent: String?, httpHeaders: String?, position: Long) =
+        launch(url, title, subtitle, userAgent, httpHeaders, position, audio = false, choose = true)
+
     fun launchLocal(file: tv.own.owntv.core.files.LocalFile): Boolean = launch(
         file.location, file.title, null, null, null, 0,
         audio = file.kind == tv.own.owntv.core.files.LocalFileKind.AUDIO,
@@ -57,6 +60,7 @@ class ExternalPlayerLauncher(private val context: Context) {
         httpHeaders: String?,
         startPositionMs: Long,
         audio: Boolean,
+        choose: Boolean = false,
     ): Boolean {
         val uri = uriFor(url)
         if (uri == null) {
@@ -68,17 +72,27 @@ class ExternalPlayerLauncher(private val context: Context) {
         // matched no activity at all and reported "no external player installed", even though the same
         // players happily took a movie's video/mp4. Falling back to `video/*`, and finally to the URI
         // with no type at all, gets live streams to the same players without touching the movie path.
-        val candidates = if (audio) listOf("audio/*", null) else mimeCandidates(url)
+        val candidates = if (audio) listOf("audio/*", null) else if (choose) listOf("video/*") + mimeCandidates(url) else mimeCandidates(url)
         for (mime in candidates) {
             val intent = Intent(Intent.ACTION_VIEW)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (mime != null) intent.setDataAndType(uri, mime) else intent.data = uri
-            applyHeaders(intent, url, userAgent, httpHeaders)
+            if (!choose || mime != null) applyHeaders(intent, url, userAgent, httpHeaders)
             // VLC and MX Player show this as the name of what is playing, instead of the URL.
             (if (title != null && subtitle != null) "$title · $subtitle" else title)?.let { intent.putExtra("title", it) }
             if (startPositionMs > 0) intent.putExtra("position", startPositionMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
 
             if (context.packageManager.queryIntentActivities(intent, 0).isEmpty()) continue
+            if (choose) {
+                val chooser = Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (mime != null) {
+                    // Some TV browsers register for web links only. Include a bare
+                    // URL option without passing video request headers to a browser.
+                    val web = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                    chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, arrayOf(web))
+                }
+                return startActivity(chooser)
+            }
             // The intent itself, never Intent.createChooser: only the system's own "Open with" window
             // offers Just once / Always, so a user can make one player the default.
             return startActivity(intent)

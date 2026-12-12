@@ -39,6 +39,7 @@ internal object MpvLoadOptions {
         val archive: Boolean,
         val forceFullProbe: Boolean,
         val tolerant: Boolean,
+        val detectFormat: Boolean = false,
     )
 
     data class Result(
@@ -173,7 +174,7 @@ internal object MpvLoadOptions {
         set("demuxer-lavf-o", demuxerOptions)
         // Avoid a format-detection read for explicit HTTP playlists. Keep full stream
         // analysis for HDR and audio. A host-level redirect guess is too weak to force HLS.
-        val manifest = LiveStreamQuirks.isExplicitHlsUrl(i.url) &&
+        val manifest = !i.detectFormat && LiveStreamQuirks.isExplicitHlsUrl(i.url) &&
             (lower.startsWith("https://") || lower.startsWith("http://"))
         set("demuxer-lavf-format", if (manifest || (i.archive && effectiveHls)) "hls" else "")
         val diagnostic = "mpv_open hls=$effectiveHls live=${i.live} probe=${if (trim) "trimmed" else "full"} tolerant=${i.tolerant} " +

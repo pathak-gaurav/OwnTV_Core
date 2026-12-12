@@ -202,9 +202,9 @@
     <!-- Translators: Error message when image-based subtitles are incompatible with the video\'s audio format. -->
     <string name="player_error_image_subtitle_audio">Image subtitles aren\'t available for this video\'s audio format.</string>
     <!-- Translators: Error message when both ExoPlayer and mpv fail. "ExoPlayer" and "mpv" are engine brand names. Shown in player error overlay and toast. -->
-    <string name="player_error_both_engines_exo_first">Playback failed on both video engines (ExoPlayer, then mpv). The file may be corrupted or use a format this TV can\'t play.</string>
+    <string name="player_error_both_engines_exo_first">Playback failed on both video engines (ExoPlayer, then mpv). Try reopening the stream or choosing another player.</string>
     <!-- Translators: Error message when both engines fail, with mpv tried first. "error" is another complete localized failure sentence; it is rendered recursively. -->
-    <string name="player_error_both_engines_mpv_first">Playback failed on both video engines (mpv and ExoPlayer). The file may be corrupted or use a format this TV can\'t play. (<xliff:g id="error">%1$s</xliff:g>)</string>
+    <string name="player_error_both_engines_mpv_first">Playback failed on both video engines (mpv and ExoPlayer). Try reopening the stream or choosing another player. (<xliff:g id="error">%1$s</xliff:g>)</string>
     <!-- Translators: Error when the Stalker portal fails to return a stream link. "portal" refers to the Stalker middleware. -->
     <string name="player_error_stream_link">Could not get a stream link from the portal. Check the connection and try again.</string>
     <!-- Translators: Error when the video file is not properly configured for streaming (missing fast-start). -->

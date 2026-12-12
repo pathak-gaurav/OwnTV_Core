@@ -251,11 +251,64 @@ class MpvEngineTest {
     }
 
     @Test
+    fun unknownFormatReopensOnceWithoutForcingPlaylistFormat() {
+        val url = "https://panel.test/film.m3u8"
+        h.playFilm(url)
+        assertEquals("hls", h.core.props["demuxer-lavf-format"])
+        h.core.endFile(MpvEndFileReason.ERROR, -17)
+        h.settle()
+        h.advance(400)
+        assertEquals(listOf(url, url), h.core.loads)
+        assertEquals("", h.core.props["demuxer-lavf-format"])
+        h.opened()
+        assertNull(h.player.error.value)
+    }
+
+    @Test
+    fun aNewFilmCancelsAnOpenRetry() {
+        h.playFilm(F1)
+        h.core.endFile(MpvEndFileReason.ERROR, -17)
+        h.settle()
+        h.playFilm(F2)
+        h.advance(500)
+        assertEquals(listOf(F1, F2), h.core.loads)
+    }
+
+    @Test
+    fun heldArrowCommitsOneSeekAndRestoresNormalRefill() {
+        h.playFilm(F1)
+        h.opened(20, 3600)
+        repeat(5) { h.player.seekBy(10_000) }
+        assertEquals(70_000L, h.player.scrubTarget.value)
+        assertEquals(20_000L, h.player.position.value)
+        h.advance(300)
+        assertEquals(listOf(listOf("seek", "70.000", "absolute+keyframes")), h.core.commands.filter { it.first() == "seek" })
+        assertEquals("1", h.core.props["cache-pause-wait"])
+        h.advance(3100)
+        assertEquals(SmartBuffer.FILM_RESUME_WAIT_SECS.toString(), h.core.props["cache-pause-wait"])
+    }
+
+    @Test
+    fun aNewFilmCancelsPendingScrub() {
+        h.playFilm(F1)
+        h.opened(20, 3600)
+        h.player.seekBy(10_000)
+        h.playFilm(F2)
+        h.advance(500)
+        assertNull(h.player.scrubTarget.value)
+        assertTrue(h.core.commands.none { it.first() == "seek" })
+    }
+
+    @Test
     fun filmMpvCannotOpenGoesToExoPlayer() {
         h.playFilm(F1)
         val first = h.core
         val resets = h.player.surfaceResetToken.value
         // The demuxer refused the file: END_FILE before FILE_LOADED.
+        first.endFile(MpvEndFileReason.ERROR, -13)
+        h.settle()
+        h.advance(400)
+        assertEquals(listOf(F1, F1), first.loads)
         first.endFile(MpvEndFileReason.ERROR, -13)
         h.advance(OwnTVPlayer.CORE_RESET_SETTLE_MS + 100)
         assertTrue("the stuck core is destroyed", first.destroyed)
@@ -268,7 +321,7 @@ class MpvEngineTest {
     fun anotherFilmPickedDuringTheHandOverPlaysAlone() {
         h.playFilm(F1)
         val resets = h.player.surfaceResetToken.value
-        h.core.endFile(MpvEndFileReason.ERROR, -13)
+        h.core.endFile(MpvEndFileReason.ERROR, -14)
         h.settle()
         // Inside the reset's settle wait, the user picks another film.
         h.playFilm(F2)

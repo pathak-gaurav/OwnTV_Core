@@ -328,7 +328,11 @@ class ExoSubtitleEngine(
             // at an offset. Only when the budget is spent does the path below run, unchanged.
             val p = player
             val pos = p?.currentPosition ?: 0L
-            val next = if (error.errorCode in NETWORK_DROP_CODES && !isArchiveItem && pos > 0L) {
+            // A dropped initial request has no position yet. Give it one attempt
+            // from the same budget, including on TVs with Exo as the only engine.
+            val firstOpen = reconnectsUsed == 0 && drmConfig == null &&
+                (url?.startsWith("https://", true) == true || url?.startsWith("http://", true) == true)
+            val next = if (error.errorCode in NETWORK_DROP_CODES && !isArchiveItem && (pos > 0L || firstOpen)) {
                 FilmNetwork.nextReconnect(reconnectsUsed, reconnectAtMs, pos, filmReconnects)
             } else {
                 null
@@ -707,7 +711,7 @@ class ExoSubtitleEngine(
         android.util.Log.i(TAG, "film_buffer max=${maxBufferMs}ms bytes=$builtTargetBytes bitrateHint=${lastFilmBitrateBps ?: -1} heapClassMb=$heapClassMb")
         val loadControl = DefaultLoadControl.Builder()
             // Start a film with a short lead, but keep the five-second refill after an underrun.
-            .setBufferDurationsMs(minBufferMs, maxBufferMs, 750, 5_000)
+            .setBufferDurationsMs(minBufferMs, maxBufferMs, 400, 5_000)
             // Durations alone are not a memory bound: at 120 s (the top RAM tier) a 4K stream can ask the
             // allocator for hundreds of MB before the duration target is met, and a TV app dies long
             // before that. Media3's own default is derived from the duration, so scale with the same
@@ -852,10 +856,14 @@ class ExoSubtitleEngine(
      *  back to EXACT straight after — the player applies both in order — so a resume, a chosen point or
      *  the passthrough re-prime (which must not jump) never inherits the snap. */
     fun seekBy(deltaMs: Long) {
+        seekToKeyframe((player?.currentPosition ?: return) + deltaMs)
+    }
+
+    fun seekToKeyframe(target: Long) {
         val p = player ?: return
         seekedThisItem = true
         p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-        p.seekTo((p.currentPosition + deltaMs).coerceAtLeast(0))
+        p.seekTo(target.coerceAtLeast(0))
         p.setSeekParameters(SeekParameters.EXACT)
         emitPositionDuration()
     }

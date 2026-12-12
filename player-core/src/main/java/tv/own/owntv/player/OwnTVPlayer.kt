@@ -1022,6 +1022,7 @@ class OwnTVPlayer(
                 hardwareDecode = targetHwdec() != "no",
                 archive = item.archiveThisItem,
                 forceFullProbe = item.forceFullProbe,
+                detectFormat = item.retriedFilmOpen,
                 // Error tolerance: this load's retry rung, or a stream already caught needing it this session.
                 tolerant = item.tolerantDemuxThisLoad || LiveStreamQuirks.needsTolerantDemux(url),
             ),
@@ -1269,7 +1270,12 @@ class OwnTVPlayer(
     /** Every setting this engine reads, as one process-wide snapshot — see [PlaybackSettings]. */
     private val playbackSettings = PlaybackSettings.of(settings)
 
+    // Warm the on-disk font cache while browsing. A cold deep link still waits for
+    // the same synchronized result so libass never sees a partially copied font.
+    private val subtitleFonts by lazy { prepareSubtitleFontsDir() }
+
     init {
+        scope.launch(Dispatchers.IO) { subtitleFonts }
         playbackSettings.field { it.hwDecoding }.onEach { on ->
             hwDecoding = on
             if (initialized) mpvAsync { applyRenderConfig() }
@@ -1436,6 +1442,10 @@ class OwnTVPlayer(
     @Volatile private var item = ItemState()
 
     @Volatile private var loadGeneration = 0
+        set(value) {
+            field = value
+            cancelScrub()
+        }
     // App-issued loadfile/stop commands can leave a cleanup END_FILE behind. Track those separately
     // so mpv's event thread can classify them as STOP instead of startup failure or reconnect.
     private val pendingStopEndFiles = PendingStopCredits(MAX_PENDING_STOP_CREDITS)
@@ -2953,7 +2963,7 @@ class OwnTVPlayer(
         val budget = PlayerBudget.of(context)
         playerBudget = budget
         android.util.Log.i(TAG, "PlayerBudget: $budget")
-        val subtitleFontsDir = prepareSubtitleFontsDir()
+        val subtitleFontsDir = subtitleFonts
         mpv = mpvFactory(context)?.apply {
             subtitleFontsDir?.let { setOptionString("sub-fonts-dir", it.absolutePath) }
             // An audio item can start the core before any SurfaceView exists, and the direct video
@@ -3638,6 +3648,7 @@ class OwnTVPlayer(
         }
         isLiveContent = isLive
         currentUrl = url
+        pendingUrl = null
         currentContentKey = meta.contentKey
         LiveDiagnosticsLog.event(
             "mpv_load live=$isLive url=${HttpClient.redactUrl(url)} " +
@@ -3810,7 +3821,12 @@ class OwnTVPlayer(
                             return@launch
                         }
                         val s = attachedSurface.takeUnless { localAudio }
-                        if (s == null && !localAudio) return@launch
+                        if (s == null && !localAudio) {
+                            // The old surface disappeared while MediaCodec was releasing.
+                            pendingUrl = url
+                            load.pendingExoStart = true
+                            return@launch
+                        }
                         startExo(url, startPositionMs, s, sub = null)
                         if (startPaused) exoEngine?.pause()
                     }
@@ -4274,9 +4290,52 @@ class OwnTVPlayer(
         if (initialized) mpvAsync { command(arrayOf("cycle", "pause")) }
     }
 
+    // Keep the preview separate from actual progress. A held arrow should move the
+    // thumb immediately without restarting the demuxer for every repeat event.
+    private val _scrubTarget = MutableStateFlow<Long?>(null)
+    val scrubTarget = _scrubTarget.asStateFlow()
+    private var scrubJob: Job? = null
+    private var restoreWaitJob: Job? = null
+
+    private fun cancelScrub() {
+        scrubJob?.cancel()
+        _scrubTarget.value = null
+    }
+
     fun seekBy(deltaMs: Long) {
-        if (exoActive) { exoEngine?.seekBy(deltaMs); return }
-        if (initialized) mpvAsync { command(arrayOf("seek", (deltaMs / 1000).toString(), "relative")) }
+        val duration = _duration.value
+        if (isLiveContent || item.archiveThisItem || duration <= 0L || currentMetaSnapshot().isAudioItem) {
+            if (exoActive) { exoEngine?.seekBy(deltaMs); return }
+            if (initialized) mpvAsync { command(arrayOf("seek", (deltaMs / 1000).toString(), "relative")) }
+            return
+        }
+        val gen = loadGeneration
+        val target = ((_scrubTarget.value ?: _position.value) + deltaMs).coerceIn(0L, duration)
+        scrubJob?.cancel()
+        _scrubTarget.value = target
+        scrubJob = scope.launch {
+            delay(160)
+            if (gen != loadGeneration) return@launch
+            if (exoActive) {
+                exoEngine?.seekToKeyframe(target)
+            } else if (initialized) {
+                // A seek empties the forward cache deliberately. Only lower the refill
+                // threshold for this jump, keeping normal starvation protection.
+                mpvAsync {
+                    if (gen != loadGeneration) return@mpvAsync
+                    setPropertyString("cache-pause-wait", "1")
+                    command(MpvLoadCommand.keyframe(target))
+                }
+                restoreWaitJob?.cancel()
+                restoreWaitJob = scope.launch {
+                    delay(3000)
+                    if (gen == loadGeneration && !exoActive) mpvAsync {
+                        if (gen == loadGeneration) setPropertyString("cache-pause-wait", SmartBuffer.FILM_RESUME_WAIT_SECS.toString())
+                    }
+                }
+            }
+            _scrubTarget.value = null
+        }
     }
 
     /**
@@ -4285,6 +4344,7 @@ class OwnTVPlayer(
      * once, and a keyframe snap could put the viewer seconds back inside the part they just skipped.
      */
     fun seekTo(positionMs: Long) {
+        cancelScrub()
         if (isLiveContent) return
         if (exoActive) { exoEngine?.seekTo(positionMs); return }
         if (initialized) mpvAsync { command(MpvLoadCommand.seekTo(positionMs.coerceAtLeast(0))) }
@@ -4548,6 +4608,18 @@ class OwnTVPlayer(
             setPropertyString("keepaspect", "no")
             setPropertyString("video-aspect-override", "no")
         }
+    }
+
+    val canOpenExternally: Boolean get() = isRemoteFilm
+
+    private val isRemoteFilm: Boolean
+        get() = !isLiveContent && currentDrm == null && !playingJellyfinItem && !item.archiveThisItem &&
+            currentUrl?.let { it.startsWith("https://", true) || it.startsWith("http://", true) } == true
+
+    fun openExternal(launcher: tv.own.owntv.core.player.ExternalPlayerLauncher): Boolean {
+        if (!canOpenExternally) return false
+        return launcher.choose(currentUrl ?: return false, currentTitle, currentSubtitle,
+            tunedUserAgent, tunedHttpHeaders, _position.value)
     }
 
     /**
@@ -5727,9 +5799,11 @@ class OwnTVPlayer(
      * thread. Read once there and reset, so an END_FILE from an older library reads "unknown" (-1).
      */
     private var endFileReason = -1
+    private var endFileError = 0
 
     override fun endFile(reason: Int, error: Int) {
         endFileReason = reason
+        endFileError = error
         android.util.Log.i(TAG, "END_FILE reason=${endFileReasonName(reason)} error=$error live=$isLiveContent")
     }
 
@@ -5785,6 +5859,7 @@ class OwnTVPlayer(
             // none left, mpv's own reason still identifies a command of ours (STOP), which is never a
             // failure — the case the capped credit count used to misread.
             MPVLib.MpvEvent.MPV_EVENT_END_FILE -> {
+                val code = endFileError.also { endFileError = 0 }
                 val reason = endFileReason.also { endFileReason = -1 }
                 if (consumePendingStopEndFile()) return
                 if (reason == MPVLib.MpvEndFileReason.STOP) {
@@ -5795,7 +5870,7 @@ class OwnTVPlayer(
                 // on owes no END_FILE for this one.
                 markActiveFile(false)
                 val gen = loadGeneration
-                onMain { onEndFile(gen) }
+                onMain { onEndFile(gen, reason, code) }
             }
         }
     }
@@ -6138,14 +6213,14 @@ class OwnTVPlayer(
     }
 
     /** An END_FILE that no credit absorbed and that was not our own stop (see [event]). */
-    private fun onEndFile(gen: Int) {
+    private fun onEndFile(gen: Int, reason: Int, code: Int) {
         // The file that ended belonged to a load since replaced or stopped; what follows is about this one.
         if (gen != loadGeneration) {
             android.util.Log.i(TAG, "END_FILE for generation $gen, now $loadGeneration — ignored")
             return
         }
         // Dev 2/3 instant-catch: if the file ended before FILE_LOADED ever fired, the demuxer
-        // rejected it outright (malformed MP4) — hard-reset immediately. VOD only: for a live
+        // rejected it before decoding. Retry eligible remote opens once. For a live
         // stream the same symptom is routine (a provider 5xx on zap, a stalled edge, a `.ts`
         // channel the panel only serves as HLS), and resetting here returns before the live
         // retry ladder below ever runs, so the channel dies on the first hiccup.
@@ -6174,6 +6249,25 @@ class OwnTVPlayer(
             return
         }
         if (shouldHardResetOnEarlyEndFile(load.fileLoaded, load.expectingPlayback, isLiveContent)) {
+            // MPV_ERROR_LOADING_FAILED (-13) / UNKNOWN_FORMAT (-17) may mean the
+            // first response contained no readable media. Reopen once on the warm
+            // core, renewing portal links and letting the bytes decide the format.
+            val openFailure = reason == MPVLib.MpvEndFileReason.ERROR && (code == -13 || code == -17)
+            val url = currentUrl
+            if (openFailure && url != null && isRemoteFilm && !item.retriedFilmOpen &&
+                httpStatusOf(load.lastMpvError) == null && (playbackSettings.value?.vodReconnects ?: 1) > 0
+            ) {
+                item.retriedFilmOpen = true
+                _buffering.value = true
+                errorCheckJob?.cancel()
+                errorCheckJob = scope.launch {
+                    delay(250)
+                    if (gen == loadGeneration && load.expectingPlayback && !load.fileLoaded) {
+                        reload(url, isLive = false, resetRetries = false)
+                    }
+                }
+                return
+            }
             android.util.Log.w(TAG, "END_FILE before FILE_LOADED — demuxer rejected file, hard-resetting")
             load.expectingPlayback = false; _buffering.value = false
             triggerHardReset()
@@ -6517,6 +6611,7 @@ internal data class LoadState(
 )
 
 internal data class ItemState(
+    @field:Volatile var retriedFilmOpen: Boolean = false,
     /** Silent auto-retry budget for a load that fails to start (cold-boot decoder-busy, a provider 5xx,
      *  the surface-timing race). Counts up across retries with backoff, then the error UI takes over. */
     @field:Volatile var autoRetries: Int = 0,

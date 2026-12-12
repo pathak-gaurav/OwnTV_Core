@@ -6639,7 +6639,7 @@
 1	protocol	core/src/main/java/tv/own/owntv/core/weather/WeatherData.kt	sunny
 1	protocol	core/src/main/java/tv/own/owntv/core/weather/WeatherData.kt	thunder
 3	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	\0
-1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	&current=temperature_2m,weather_code,is_day
+1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	&current=temperature_2m,apparent_temperature,weather_code,is_day
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	&timezone=auto
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	,
 1	log	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	?latitude=$lat&longitude=$lon
@@ -7981,3 +7981,5 @@
 1	log	player-core/src/main/java/tv/own/owntv/player/VolumeBoost.kt	volume boost failed: ${it.javaClass.simpleName}
 1	log	player-core/src/main/java/tv/own/owntv/player/VolumeBoost.kt	volume boost unavailable: ${it.javaClass.simpleName}
 1	log	player-core/src/main/java/tv/own/owntv/player/ZapTiming.kt	(zap key press to first frame ${it}ms)
+1	protocol	core/src/main/java/tv/own/owntv/core/weather/WeatherRepository.kt	apparent_temperature
+1	technical	core/src/main/java/tv/own/owntv/core/sync/work/PlaylistRefreshWorker.kt	owntv-periodic-catalog-check

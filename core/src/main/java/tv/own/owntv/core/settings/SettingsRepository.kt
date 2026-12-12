@@ -2541,9 +2541,14 @@ class SettingsRepository(private val context: Context, private val localeStore: 
         }
     }
 
-    suspend fun setPlaylistAutoRefresh(sourceId: Long, refresh: PlaylistRefresh) {
+    suspend fun setPlaylistAutoRefresh(sourceId: Long, refresh: PlaylistRefresh) =
+        setPlaylistAutoRefresh(listOf(sourceId), refresh)
+
+    suspend fun setPlaylistAutoRefresh(sourceIds: List<Long>, refresh: PlaylistRefresh) {
         context.dataStore.edit { prefs ->
-            prefs[Keys.PLAYLIST_AUTO_REFRESH] = writeRefreshMap(readRefreshMap(prefs[Keys.PLAYLIST_AUTO_REFRESH]), sourceId, refresh.serialize())
+            val modes = readRefreshMap(prefs[Keys.PLAYLIST_AUTO_REFRESH])
+            sourceIds.forEach { modes[it.toString()] = refresh.serialize() }
+            prefs[Keys.PLAYLIST_AUTO_REFRESH] = org.json.JSONObject(modes.toMap()).toString()
         }
     }
 

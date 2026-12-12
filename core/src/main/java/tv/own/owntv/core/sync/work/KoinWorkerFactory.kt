@@ -38,6 +38,7 @@ class KoinWorkerFactory : WorkerFactory() {
                 koin.get(),
                 koin.get(),
             )
+            PlaylistRefreshWorker::class.java.name -> PlaylistRefreshWorker(appContext, workerParameters, koin.get())
             CatalogSyncWorker::class.java.name -> CatalogSyncWorker(
                 appContext,
                 workerParameters,

@@ -1,12 +1,13 @@
 package tv.own.owntv.core.weather
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import tv.own.owntv.core.network.ConnectivityObserver
-import java.util.concurrent.TimeUnit
 
 /**
  * Fetches current weather via Open-Meteo (free, no API key) after resolving the device's
@@ -17,6 +18,7 @@ class WeatherRepository(
     private val http: OkHttpClient,
     private val connectivity: ConnectivityObserver,
 ) {
+    private val lock = Mutex()
     private var cached: WeatherInfo? = null
     private var cacheTime: Long = 0L
     // The manual location the cache was built with. If the user changes the override, the cache must
@@ -34,13 +36,20 @@ class WeatherRepository(
      *   Used to fix the chip showing the VPN server's city instead of the user's.
      */
     suspend fun get(manualLocation: String = ""): WeatherInfo? {
-        val now = System.currentTimeMillis()
-        if (cached != null && (now - cacheTime) < CACHE_MS && cachedLocation == manualLocation) return cached
-        if (!connectivity.isOnlineNow()) return cached // return stale if offline
-        return withContext(Dispatchers.IO) {
-            runCatching { fetchFresh(manualLocation) }
-                .onSuccess { cached = it; cacheTime = now; cachedLocation = manualLocation }
-                .getOrNull() ?: cached
+        return lock.withLock {
+            val now = System.currentTimeMillis()
+            // A failed lookup must never show the previous city's temperature.
+            val recent = cached?.takeIf { cachedLocation == manualLocation && now - cacheTime in 0 until CACHE_MS }
+            if (recent != null || !connectivity.isOnlineNow()) return@withLock recent
+            val fresh = withContext(Dispatchers.IO) {
+                runCatching { fetchFresh(manualLocation) }.getOrNull()
+            }
+            if (fresh != null) {
+                cached = fresh
+                cacheTime = now
+                cachedLocation = manualLocation
+            }
+            fresh
         }
     }
 
@@ -50,24 +59,13 @@ class WeatherRepository(
         // Fetch current weather from Open-Meteo
         val weatherUrl = "https://api.open-meteo.com/v1/forecast" +
             "?latitude=$lat&longitude=$lon" +
-            "&current=temperature_2m,weather_code,is_day" +
+            "&current=temperature_2m,apparent_temperature,weather_code,is_day" +
             "&timezone=auto"
         val weatherReq = Request.Builder().url(weatherUrl).build()
         val weatherJson = http.newCall(weatherReq).execute().use { it.body.string() }
-        val w = JSONObject(weatherJson).getJSONObject("current")
-        val temp = w.getDouble("temperature_2m").toFloat()
-        val code = w.getInt("weather_code")
-        val isDay = w.optInt("is_day", 1) == 1
-
-        return WeatherInfo(temperatureC = temp, city = city, weatherCode = code, isDay = isDay)
+        return parseWeather(weatherJson, city)
     }
 
-    /**
-     * Manual override wins; falls back to IP geolocation. Returns (lat, lon, cityName).
-     * - blank → free IP geolocation API (the legacy path)
-     * - "lat,lon" → parsed directly
-     * - anything else → geocoded via Open-Meteo's free geocoding API (one extra HTTP call)
-     */
     private fun resolveLocation(manual: String): Triple<Double, Double, String> {
         val m = manual.trim()
         if (m.isEmpty()) {
@@ -96,4 +94,17 @@ class WeatherRepository(
     }
 
     private fun error(msg: String): Nothing = throw IllegalStateException("Weather fetch failed: $msg")
+}
+
+internal fun parseWeather(json: String, city: String): WeatherInfo {
+    val w = JSONObject(json).getJSONObject("current")
+    val temp = w.getDouble("temperature_2m").toFloat()
+    require(temp.isFinite())
+    return WeatherInfo(
+        temperatureC = temp,
+        city = city,
+        weatherCode = w.getInt("weather_code"),
+        isDay = w.optInt("is_day", 1) == 1,
+        feelsLikeC = w.optDouble("apparent_temperature", Double.NaN).toFloat().takeIf { it.isFinite() },
+    )
 }

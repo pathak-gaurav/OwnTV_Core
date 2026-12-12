@@ -65,7 +65,7 @@ class AutoRefresh(
         if (playlistModes.isNotEmpty()) {
             sourceRepository.observeSources(pid).first().forEach { source ->
                 val mode = playlistModes[source.id] ?: PlaylistRefresh.OFF
-                if (shouldRefresh(mode, source.lastSyncAt, nowMs, includeStartup)) {
+                if (playlistRefreshDue(mode, source.lastSyncAt, nowMs, includeStartup)) {
                     val counts = importFinalizer.contentCounts(source.id)
                     Log.d(TAG, "checkAutoRefresh playlist sourceId=${source.id} mode=$mode — enqueuing")
                     catalogSyncScheduler.enqueueSync(
@@ -137,23 +137,6 @@ class AutoRefresh(
         settings.markEpgRefillChecked()
     }
 
-    /**
-     * Whether a playlist source should auto-refresh now. OFF never; STARTUP only on cold start
-     * ([includeStartup]); interval modes when `now - lastSyncAt >= threshold` (a null lastSyncAt — never
-     * successfully synced — counts as infinitely stale so recovery happens).
-     */
-    private fun shouldRefresh(
-        refresh: PlaylistRefresh,
-        lastSyncAt: Long?,
-        now: Long,
-        includeStartup: Boolean,
-    ): Boolean = when (refresh.mode) {
-        PlaylistAutoRefresh.OFF -> false
-        PlaylistAutoRefresh.STARTUP -> includeStartup
-        else -> (now - (lastSyncAt ?: 0L)) >= (refresh.thresholdMs ?: Long.MAX_VALUE)
-    }
-
-    /** EPG equivalent of [shouldRefresh]. */
     private fun shouldRefreshEpg(
         refresh: EpgRefresh,
         lastSyncAt: Long?,
@@ -163,7 +146,7 @@ class AutoRefresh(
         EpgAutoRefresh.OFF -> false
         EpgAutoRefresh.STARTUP -> includeStartup
         // MANUAL's threshold is its day count; every other mode carries its own. Identical shape to
-        // [shouldRefresh], which is the point of the parity.
+        // [playlistRefreshDue], which is the point of the parity.
         else -> (now - (lastSyncAt ?: 0L)) >= (refresh.thresholdMs ?: Long.MAX_VALUE)
     }
 
@@ -174,4 +157,16 @@ class AutoRefresh(
         /** Minimum gap between resume-triggered checks (rotation, rapid background/foreground). */
         private const val RESUME_THROTTLE_MS = 60_000L
     }
+}
+
+/** Startup-only sources stay idle on periodic checks. An unsynced source is due immediately. */
+internal fun playlistRefreshDue(
+    refresh: PlaylistRefresh,
+    lastSyncAt: Long?,
+    now: Long,
+    includeStartup: Boolean,
+): Boolean = when (refresh.mode) {
+    PlaylistAutoRefresh.OFF -> false
+    PlaylistAutoRefresh.STARTUP -> includeStartup
+    else -> lastSyncAt == null || now - lastSyncAt >= (refresh.thresholdMs ?: Long.MAX_VALUE)
 }

@@ -71,6 +71,15 @@ class MpvEngineTest {
     // --- live reconnect budget ----------------------------------------------------------------------
 
     @Test
+    fun liveFrozenOnTheFirstFrameReconnects() {
+        h.playLive(A)
+        h.core.props["pause"] = false
+        h.opened(positionSecs = 0)
+        h.advance(17_000)
+        assertEquals(listOf(A, A), h.core.loads)
+    }
+
+    @Test
     fun liveDroppingMidPlayReconnectsSixTimesThenShowsLostConnection() {
         h.playLive(A)
         h.opened()

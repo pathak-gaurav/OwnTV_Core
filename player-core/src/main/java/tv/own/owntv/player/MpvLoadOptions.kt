@@ -102,20 +102,11 @@ internal object MpvLoadOptions {
                 "film_buffer buffer=${filmBuffer}s cache=$demuxerMax net=${networkTimeout}s"
             }
         }
-        // "Pre-buffer": mpv's own pre-roll gate — hold the picture until the cache
-        // holds N seconds, and do the same after an underrun (which is what "pause 3-4 s then play
-        // makes it smooth" was doing by hand). Live only; 0 restores mpv's defaults.
-        if (i.live && i.prerollSecs > 0) {
-            set("cache-pause-initial", "yes")
-            set("cache-pause-wait", i.prerollSecs.toString())
-        } else {
-            set("cache-pause-initial", "no")
-            // Live resumes after the same 2 s ExoPlayer waits for after a re-buffer: with 1 s in hand, mpv
-            // stop-started more often than ExoPlayer on the same jittery line. A film with a chosen buffer
-            // refills longer before resuming (Auto: 1 s).
-            val resumeWait = if (i.live) LiveBuffer.DEFAULT_RESTART_MS / 1000 else FilmNetwork.mpvResumeWaitSecs(filmBuffer)
-            set("cache-pause-wait", resumeWait.toString())
-        }
+        // Explicit live pre-buffering applies at startup too. Otherwise only wait after starvation.
+        set("cache-pause-initial", if (i.live && i.prerollSecs > 0) "yes" else "no")
+        val resumeWait = if (i.live) LiveBuffer.restartSecs(i.liveBufferSecs, i.prerollSecs)
+            else SmartBuffer.FILM_RESUME_WAIT_SECS
+        set("cache-pause-wait", resumeWait.toString())
         // Broken-timestamp live streams (some IPTV 4K feeds send non-increasing/duplicate PTS): mpv is
         // strict about PTS and drops nearly every frame ("Invalid video timestamp: X -> X"), which looks
         // like lag even though decode is fine (ExoPlayer tolerates it). The workaround is to stop timing

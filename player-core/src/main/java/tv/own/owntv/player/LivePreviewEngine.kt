@@ -1100,6 +1100,7 @@ class LivePreviewEngine(
      * retry is a channel error, a failed reconnect is a lost connection).
      */
     private fun reprepare(p: ExoPlayer, url: String) {
+        tune.lastRefillMs = -1L
         p.setMediaSource(mediaSourceFor(url))
         p.prepare()
         p.playWhenReady = true
@@ -1299,7 +1300,10 @@ class LivePreviewEngine(
                     // count still waits for [healthyReset]. Measured: after an outage a channel recovered, then
                     // re-buffered every few seconds on a busy device, never held 60s, and a routine
                     // BEHIND_LIVE_WINDOW 5 minutes later found the ladder "spent" and gave up.
-                    if (resumed) tune.failingSinceMs = 0L
+                    if (resumed) {
+                        tune.failingSinceMs = 0L
+                        tune.lastRefillMs = -1L
+                    }
                     if (resumed) LiveDiagnosticsLog.event("playing — READY, spinner cleared, stallWatchdog cancelled")
                     // (re)start the silent-freeze poll now that we're actually playing. Reset the frame
                     // baseline so the freeze window is measured from this READY (a healthy stream renders its
@@ -2146,7 +2150,8 @@ class LivePreviewEngine(
                 // a few hundred ms still in the buffer, and counting that skipped every reconnect of a 90 s
                 // outage. Recent bytes also cover a connection that has answered but not yet buffered a sample.
                 val playing = p.playbackState == Player.STATE_READY && _state.value == State.PLAYING
-                val refilling = p.playbackState == Player.STATE_BUFFERING && receivingData
+                val refilling = p.playbackState == Player.STATE_BUFFERING && receivingData &&
+                    tune.refillProgressed(p.totalBufferedDuration)
                 if (playing || refilling) {
                     LiveDiagnosticsLog.event("reconnect skipped — the stream came back on its own")
                     // Still buffering: if this refill stalls again, the watchdog reconnects as usual.
@@ -3901,6 +3906,7 @@ internal data class TuneState(
     var contentBroken: Boolean = false,
     /** When the current run of reconnects began (0 = none); see [LivePreviewEngine]'s RECONNECT_GIVE_UP_MS. */
     var failingSinceMs: Long = 0L,
+    var lastRefillMs: Long = -1L,
     /** Decoder rebuilds started on this load — see [LivePreviewEngine.rebuildDecoderAndRetry]. */
     var decoderRebuilds: Int = 0,
     /** Frozen-picture detections on this tune — see [FrozenPictureLadder]; reset by sustained playback. */
@@ -3977,7 +3983,15 @@ internal data class TuneState(
     var pausedAtMs: Long = 0L,
     /** elapsedRealtime of the last play() call. Its first frame is timed by [FirstFrameGate]. */
     @field:Volatile var playStartedMs: Long = 0L,
-)
+) {
+    // Give a new response one watchdog interval to produce its first playable sample.
+    // After that, playlist refreshes or trickling bytes alone cannot postpone a reload.
+    fun refillProgressed(bufferedMs: Long): Boolean {
+        if (bufferedMs <= lastRefillMs) return false
+        lastRefillMs = bufferedMs
+        return true
+    }
+}
 
 /**
  * Which Media3 media source opens a live load, decided by [LivePreviewEngine.routeFor].

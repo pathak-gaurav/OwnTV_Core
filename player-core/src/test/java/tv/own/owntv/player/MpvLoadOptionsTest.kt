@@ -36,7 +36,7 @@ class MpvLoadOptionsTest {
     private fun MpvLoadOptions.Result.value(name: String) = options.single { it.first == name }.second
 
     @Test
-    fun `live raw TS gets the trimmed probe, live reconnects and the 2 s resume`() {
+    fun `live raw TS gets the trimmed probe, live reconnects and the 4 s resume`() {
         val r = MpvLoadOptions.of(input())
         assertTrue(r.trimmed)
         assertFalse(r.effectiveHls)
@@ -46,13 +46,24 @@ class MpvLoadOptionsTest {
         assertEquals(OwnTVPlayer.streamLavfOptionsFor(input().url, live = true, hls = false), r.value("stream-lavf-o"))
         assertEquals(OwnTVPlayer.LIVE_NETWORK_TIMEOUT_SECS.toString(), r.value("network-timeout"))
         assertEquals("no", r.value("cache-pause-initial"))
-        assertEquals("2", r.value("cache-pause-wait"))
+        assertEquals("4", r.value("cache-pause-wait"))
         assertEquals("yes", r.value("correct-pts"))
         assertEquals("audio", r.value("video-sync"))
         assertEquals("decoder+vo", r.value("framedrop"))
         assertEquals("", r.value("vd-lavc-o"))
         assertTrue(r.diagnostic.startsWith("mpv_open hls=false live=true probe=trimmed tolerant=false"))
         assertTrue(r.bufferLog!!.startsWith("live_buffer preroll=0s"))
+    }
+
+    @Test
+    fun `shallow live caches and automatic films use reachable refill thresholds`() {
+        for (depth in listOf(1, 2, 6, 8, 15)) {
+            val options = MpvLoadOptions.of(input().copy(liveBufferSecs = depth))
+            val exo = tv.own.owntv.core.settings.LiveBuffer.loadControlFor(depth, 0)
+            assertEquals(exo.bufferForPlaybackAfterRebufferMs, options.value("cache-pause-wait").toInt() * 1000)
+            assertTrue(exo.bufferForPlaybackAfterRebufferMs <= depth * 1000)
+        }
+        assertEquals("3", MpvLoadOptions.of(input(live = false)).value("cache-pause-wait"))
     }
 
     @Test
@@ -133,7 +144,7 @@ class MpvLoadOptionsTest {
         val r = MpvLoadOptions.of(input(url = "http://panel.example/movie/u/p/9.mkv", live = false, filmBufferSecs = 120, filmNetworkTimeoutSecs = 45))
         assertEquals("45", r.value("network-timeout"))
         assertEquals(FilmNetwork.bufferSecs(120, budget).toString(), r.value("cache-secs"))
-        assertEquals(FilmNetwork.mpvResumeWaitSecs(120).toString(), r.value("cache-pause-wait"))
+        assertEquals(SmartBuffer.FILM_RESUME_WAIT_SECS.toString(), r.value("cache-pause-wait"))
         // Live ignores the film values.
         assertEquals(OwnTVPlayer.LIVE_NETWORK_TIMEOUT_SECS.toString(), MpvLoadOptions.of(input(filmNetworkTimeoutSecs = 45)).value("network-timeout"))
     }

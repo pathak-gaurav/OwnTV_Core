@@ -4105,7 +4105,9 @@ class OwnTVPlayer(
                         continue
                     }
                     val pos = _position.value
-                    if (pos > 0 && pos == lastPos) {
+                    // FILE_LOADED can be followed by a freeze on the first frame. Zero is a
+                    // valid clock reading here, distinct from the unobserved sentinel (-1).
+                    if (pos >= 0 && pos == lastPos) {
                         // No progress since the last poll.
                         health.reset()
                         if (++stalls < liveStallLimit) continue

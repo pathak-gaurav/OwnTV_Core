@@ -20,13 +20,12 @@ import tv.own.owntv.core.settings.LiveLatency
 class LiveBufferTest {
 
     @Test
-    fun `the defaults are byte-identical to the values that were hardcoded before the setting existed`() {
-        // Balanced + Pre-buffer Off must never be a behaviour change for a user who touched nothing.
+    fun `Balanced keeps fast startup and refills four seconds after starvation`() {
         val lc = LiveBuffer.loadControlFor(bufferSecs = null, prerollSecs = LiveBuffer.PREROLL_OFF)
         assertEquals(8_000, lc.minBufferMs)
         assertEquals(10_000, lc.maxBufferMs)
         assertEquals(LiveBuffer.DEFAULT_START_MS, lc.bufferForPlaybackMs)
-        assertEquals(LiveBuffer.DEFAULT_RESTART_MS, lc.bufferForPlaybackAfterRebufferMs)
+        assertEquals(4_000, lc.bufferForPlaybackAfterRebufferMs)
     }
 
     @Test

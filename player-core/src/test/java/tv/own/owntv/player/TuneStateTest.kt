@@ -17,6 +17,17 @@ import org.junit.Test
 class TuneStateTest {
 
     @Test
+    fun `a response gets one grace interval then must add playable media`() {
+        val tune = TuneState()
+        assertTrue(tune.refillProgressed(0))
+        assertEquals(false, tune.refillProgressed(0))
+        assertTrue(tune.refillProgressed(350))
+        assertEquals(false, tune.refillProgressed(350))
+        assertEquals(false, tune.refillProgressed(200))
+        assertTrue(TuneState().refillProgressed(0))
+    }
+
+    @Test
     fun `resetting produces a state equal to a fresh one`() {
         val used = TuneState().apply {
             hasPlayed = true

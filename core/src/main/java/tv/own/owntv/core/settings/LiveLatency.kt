@@ -65,9 +65,16 @@ object LiveBuffer {
     const val BALANCED_SECS = 8
     private const val IDLE_WINDOW_SECS = 2
 
-    /** Today's hardcoded start thresholds, and what "Pre-buffer = Off" still means. */
     const val DEFAULT_START_MS = 1_000
-    const val DEFAULT_RESTART_MS = 2_000
+    const val DEFAULT_RESTART_MS = 4_000
+
+    /** Keep channel changes fast. After starvation, refill up to half the live depth.
+     *  Keep shallow presets usable and respect a deliberate pre-buffer on both engines. */
+    fun restartSecs(bufferSecs: Int?, prerollSecs: Int): Int {
+        if (prerollSecs > 0) return prerollSecs
+        val depth = bufferSecs ?: BALANCED_SECS
+        return minOf(depth, (depth / 2).coerceIn(2, DEFAULT_RESTART_MS / 1000))
+    }
 
     /** The "Pre-buffer" choices, in seconds. 0 = Off (engine defaults). */
     val PREROLL_CHOICES = listOf(0, 2, 5, 10)
@@ -85,9 +92,6 @@ object LiveBuffer {
      * Turn the user's Live latency preset ([bufferSecs], null = Balanced) and "Pre-buffer"
      * choice ([prerollSecs], 0 = Off) into load-control durations.
      *
-     * With the defaults (Balanced + Off) this returns **exactly** the values that were hardcoded
-     * before, so the default Live TV behaviour is byte-identical.
-     *
      * The pre-roll raises the buffer floor when it has to: `DefaultLoadControl` requires
      * `minBufferMs >= bufferForPlayback*`, and asking to buffer 10 s before starting means the buffer
      * must be allowed to hold 10 s in the first place — so a deep pre-roll wins over a shallow preset
@@ -96,7 +100,7 @@ object LiveBuffer {
     fun loadControlFor(bufferSecs: Int?, prerollSecs: Int): LoadControlMs {
         val prerollMs = prerollSecs.coerceAtLeast(0) * 1000
         val startMs = if (prerollMs > 0) prerollMs else DEFAULT_START_MS
-        val restartMs = if (prerollMs > 0) prerollMs else DEFAULT_RESTART_MS
+        val restartMs = restartSecs(bufferSecs, prerollSecs) * 1000
         val depthSecs = bufferSecs ?: BALANCED_SECS
         val minMs = (depthSecs * 1000).coerceAtLeast(maxOf(startMs, restartMs))
         return LoadControlMs(

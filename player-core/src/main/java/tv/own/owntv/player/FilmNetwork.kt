@@ -6,7 +6,7 @@ import tv.own.owntv.core.player.PlayerBudget
  * A film's buffer, network timeout and mid-play reconnects, resolved against the device.
  *
  * Films only: live has its own latency, pre-buffer and "Give up after" settings and its own reconnect
- * rules. Every "Auto" (0) is exactly what the engines did before these settings existed.
+ * rules. Auto (0) uses the device defaults for depth and timeout.
  *
  * **The buffer is seconds first, memory second.** Auto keeps each engine's byte cap exactly the device
  * tier's ([PlayerBudget]). A chosen buffer used to stop at that same cap, so on a 2 GB television (48 MiB
@@ -34,17 +34,6 @@ internal object FilmNetwork {
         if (userSecs > 0) userSecs.toString() else budget.readaheadSecs
 
     fun mpvTimeoutSecs(userSecs: Int): Int = if (userSecs > 0) userSecs else MPV_AUTO_TIMEOUT_SECS
-
-    /** mpv's resume wait (`cache-pause-wait`) on Auto: the 1 s films always had. */
-    const val MPV_AUTO_RESUME_WAIT_SECS = 1
-
-    /**
-     * How many seconds mpv refills after a film underruns before playing on. A chosen buffer waits
-     * [SmartBuffer.FILM_RESUME_WAIT_SECS], so a slow line plays in longer runs instead of stop-start
-     * stutter; Auto keeps the old 1 s.
-     */
-    fun mpvResumeWaitSecs(userSecs: Int): Int =
-        if (userSecs > 0) SmartBuffer.FILM_RESUME_WAIT_SECS else MPV_AUTO_RESUME_WAIT_SECS
 
     /**
      * Whether a film that dropped at [posMs] may be reopened, as the new count of attempts used — or

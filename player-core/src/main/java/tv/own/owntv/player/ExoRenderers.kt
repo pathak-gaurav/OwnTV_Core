@@ -40,6 +40,7 @@ fun ownTVRenderers(
     passthrough: Boolean = true,
     /** True: the video decoder only starts on the screen's own surface, see [OwnTVRenderersFactory]. */
     onSurfaceOnly: Boolean = false,
+    preferredVideoDecoder: ((String) -> String?)? = null,
 ): DefaultRenderersFactory =
     OwnTVRenderersFactory(
         context, forceStereo = forceStereo, audioDelay = audioDelay, passthrough = passthrough,
@@ -57,12 +58,17 @@ fun ownTVRenderers(
         // the rescue ladder: without it one bad vendor decoder ends playback outright.
         .setEnableDecoderFallback(true)
         .apply {
-            if (softwareFirst) {
-                // Hardware stays in the list as a backstop — Media3 walks the decoder list in order
-                // and falls through on failure, so this can only add a route.
+            if (softwareFirst || preferredVideoDecoder != null) {
                 setMediaCodecSelector { mime, secure, tunneling ->
-                    MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-                        .sortedBy { it.hardwareAccelerated } // false (software) sorts before true
+                    val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
+                    when {
+                        softwareFirst -> decoders.sortedBy { it.hardwareAccelerated }
+                        mime.startsWith("video/") && !secure && !tunneling -> {
+                            val preferred = preferredVideoDecoder?.invoke(mime)
+                            decoders.sortedWith(compareBy({ !it.hardwareAccelerated }, { it.name != preferred }))
+                        }
+                        else -> decoders
+                    }
                 }
             }
         }

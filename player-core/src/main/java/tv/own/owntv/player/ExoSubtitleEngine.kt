@@ -125,6 +125,13 @@ class ExoSubtitleEngine(
     // video, so if ExoPlayer never renders a frame (a format/decoder combo mpv handled fine but this
     // renderer can't), fall back rather than leaving the user on audio with a blank screen.
     private var firstFrameSeen = false
+    private var candidateDecoder: String? = null
+    private val successfulVideoDecoders = android.util.LruCache<String, String>(16)
+
+    private fun forgetVideoDecoder() {
+        val mime = player?.videoFormat?.sampleMimeType ?: return
+        if (successfulVideoDecoders.get(mime) == candidateDecoder) successfulVideoDecoders.remove(mime)
+    }
     // X1: whether this file declares a video track at all. Radio stations filed under Movies, music
     // VOD and audio-only catch-up recordings have none — nothing is broken there and the watchdog
     // below must stay quiet. Assumed true until onTracksChanged says otherwise, so a file whose
@@ -151,6 +158,7 @@ class ExoSubtitleEngine(
                     PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)))
                 return
             }
+            forgetVideoDecoder()
             val url = currentUrl
             if (softwareRungAvailable() && url != null) {
                 android.util.Log.w(TAG, "software rescue: no frame on the hardware decoder, restarting in software decode")
@@ -235,6 +243,7 @@ class ExoSubtitleEngine(
             // hardware one, and mid-GOP archives hinge on getting the former.
             // `softwarePreferred` is what this engine ASKED for; [DecoderNames] is what it got. Decoder
             // fallback can put a software decoder behind a hardware request without reporting anything.
+            candidateDecoder = decoderName
             val hardware = DecoderNames.isHardware(decoderName)
             android.util.Log.i(
                 TAG,
@@ -311,6 +320,12 @@ class ExoSubtitleEngine(
 
         override fun onRenderedFirstFrame() {
             firstFrameSeen = true
+            if (!softwarePreferred && !isArchiveItem) {
+                val decoder = candidateDecoder
+                val mime = player?.videoFormat?.sampleMimeType
+                if (decoder != null && mime != null && DecoderNames.isHardware(decoder) == true)
+                    successfulVideoDecoders.put(mime, decoder)
+            }
             noVideoWatchdog.disarm()
             callbacks.onFirstFrame()
         }
@@ -387,6 +402,7 @@ class ExoSubtitleEngine(
                     }
                     android.util.Log.i(TAG, "Film retry: manifest=$manifestType browser=$retryAsBrowser")
                     val retryUrl = directUrl ?: url
+                    if (retryUrl != url) onDirectRetry?.invoke()
                     currentUrl = retryUrl
                     p.setMediaItem(buildMediaItem(retryUrl), pos.coerceAtLeast(0))
                 }
@@ -394,6 +410,7 @@ class ExoSubtitleEngine(
                 p.prepare()
                 return
             }
+            if (error.errorCode in DECODE_ERROR_CODES) forgetVideoDecoder()
             if (error.errorCode in DECODE_ERROR_CODES && softwareRungAvailable() && url != null) {
                 android.util.Log.w(TAG, "software rescue: ${error.errorCodeName} on the hardware decoder, restarting in software decode")
                 onSoftwareRescue?.invoke(url, isArchiveItem)
@@ -451,6 +468,7 @@ class ExoSubtitleEngine(
         pendingSubTypeIndex = subTypeIndex
         subtitleApplied = false
         firstFrameSeen = false
+        candidateDecoder = null
         hasVideoTrack = true
         undecodableAudioReported = false
         // The outgoing item's bitrate first (it needs the old player and the old passive count), then a
@@ -667,6 +685,7 @@ class ExoSubtitleEngine(
     val decoderDetail: String
         get() = player?.videoFormat?.let { "${it.sampleMimeType} ${it.width}x${it.height}" }.orEmpty()
     var directUrl: String? = null
+    var onDirectRetry: (() -> Unit)? = null
     var retryAsBrowser = false
         private set
     @Volatile var memoryTrimmed = false
@@ -694,6 +713,7 @@ class ExoSubtitleEngine(
 
     /** Bitrate of the most recent film on this engine, the best guess for sizing the next build — the
      *  player is built before the new item has loaded, so its own bitrate can't be known yet. */
+    var preparedBitrateHint: Long? = null
     private var lastFilmBitrateBps: Long? = null
 
     /** Where the current item started, so the passive byte count can be read as media bitrate. */
@@ -739,7 +759,7 @@ class ExoSubtitleEngine(
      *  chosen Film buffer by [SmartBuffer], within the device's film ceiling and the Java-heap cap. */
     private fun filmTargetBytes(): Int {
         val tierSecs = budget.cacheSecs.toIntOrNull() ?: (BASE_BUFFER_MS / 1000)
-        return SmartBuffer.exoTargetBytes(filmBufferSecs, budget, targetBufferBytes(tierSecs * 1000), tierSecs, lastFilmBitrateBps, heapClassMb)
+        return SmartBuffer.exoTargetBytes(filmBufferSecs, budget, targetBufferBytes(tierSecs * 1000), tierSecs, preparedBitrateHint ?: lastFilmBitrateBps, heapClassMb)
     }
 
     private fun build(): ExoPlayer {
@@ -779,8 +799,8 @@ class ExoSubtitleEngine(
         val dataSource = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
         // Match mpv's buffering depth so stability doesn't drop after the handoff (Dev refinement #3).
         // The film buffer the user chose, or the tier's. The byte target below follows the same
-        // choice (see [filmTargetBytes]): on Auto it is the tier's, exactly as before; a chosen buffer
-        // may grow it up to the device's film ceiling and the heap cap, so it is no longer fixed at 16/48 MiB.
+        // choice (see [filmTargetBytes]); Auto reserves more forward bytes within the
+        // device film ceiling and the Java heap cap.
         val maxBufferMs = FilmNetwork.bufferSecs(filmBufferSecs, budget) * 1000
         val minBufferMs = (maxBufferMs / 2).coerceIn(15_000, maxBufferMs)
         val builtTargetBytes = filmTargetBytes()
@@ -792,11 +812,13 @@ class ExoSubtitleEngine(
             // allocator for hundreds of MB before the duration target is met, and a TV app dies long
             // before that. Media3's own default is derived from the duration, so scale with the same
             // tier instead of leaving it uncapped — and a chosen Film buffer never past the device's
-            // film ceiling ([PlayerBudget.filmCeilingBytes]) or a quarter of the Java heap, where
+            // film ceiling ([PlayerBudget.filmCeilingBytes]) or the Java heap share, where
             // ExoPlayer keeps its buffer ([SmartBuffer.exoHeapCapBytes]).
             .setTargetBufferBytes(builtTargetBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
-        val heapLimit = minOf(budget.filmCeilingBytes, SmartBuffer.exoHeapCapBytes(heapClassMb))
+        val heapLimit = minOf(budget.filmCeilingBytes, SmartBuffer.exoHeapCapBytes(heapClassMb, budget))
+        val trimTarget = minOf(builtTargetBytes, 24 * 1024 * 1024)
         val trackSelector = DefaultTrackSelector(context).apply {
             // Settings → Sound & subtitles → Preferred audio / subtitle language. These reached mpv only
             // (alang/slang), so an image-subtitle handoff or an ExoPlayer-preferred VOD silently ignored
@@ -822,6 +844,7 @@ class ExoSubtitleEngine(
             softwareFirst = softwarePreferred,
             audioDelay = audioDelay,
             passthrough = passthroughAllowed,
+            preferredVideoDecoder = { mime -> successfulVideoDecoders.get(mime) },
         )
         // Blu-ray `.m2ts` (the PGS case this engine exists for) carries DTS on HDMV stream types
         // the stock TS reader skips; and a longer timestamp search finds the duration of files whose first
@@ -852,6 +875,8 @@ class ExoSubtitleEngine(
                 override fun getBackBufferDurationUs(playerId: PlayerId) = loadControl.getBackBufferDurationUs(playerId)
                 override fun retainBackBufferFromKeyframe(playerId: PlayerId) = loadControl.retainBackBufferFromKeyframe(playerId)
                 override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+                    val allocated = loadControl.getAllocator(parameters.playerId).totalBytesAllocated
+                    if (memoryTrimmed && allocated >= trimTarget) return false
                     if (loadControl.shouldContinueLoading(parameters)) return true
                     // The allocator reached the normal byte limit before eight seconds
                     // of a high-bitrate film fit. Never cross the heap or device ceiling.
@@ -879,6 +904,10 @@ class ExoSubtitleEngine(
 
                 override fun shouldStartPlayback(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
                     if (loadControl.shouldStartPlayback(parameters)) return true
+                    // A pressure-reduced byte cap must not require five seconds of media
+                    // that can no longer fit in memory.
+                    if (memoryTrimmed && parameters.bufferedDurationUs >= 200_000 &&
+                        loadControl.getAllocator(parameters.playerId).totalBytesAllocated >= trimTarget) return true
                     if (!parameters.rebuffering || parameters.playbackSpeed <= 0f) return false
                     val now = android.os.SystemClock.elapsedRealtime()
                     val buffered = parameters.bufferedDurationUs
@@ -1400,9 +1429,9 @@ class ExoSubtitleEngine(
             else PlaybackFailure.ImageShow
     }
 
-    /** Stop and free the ExoPlayer (the handoff back to mpv, or stop()). Keeps the instance? No —
-     *  fully release so we never hold a second decoder/connection while mpv plays. */
-    fun stop() {
+    /** Release media, decoder and audio resources. For adjacent Exo movies
+     * the empty player may be reused if its renderer/network settings still match. */
+    fun stop(keepIdle: Boolean = false) {
         rememberFilmBitrate() // before the release below takes the formats with it
         surface = null
         noVideoWatchdog.disarm()
@@ -1411,14 +1440,20 @@ class ExoSubtitleEngine(
         player?.let { p ->
             p.removeListener(listener)
             p.clearVideoSurface()
-            p.release()
+            if (keepIdle) {
+                p.playWhenReady = false
+                p.stop()
+                p.clearMediaItems()
+                p.addListener(listener)
+            } else p.release()
         }
-        player = null
+        if (!keepIdle) player = null
         audioSelections = emptyList()
         fallbackMode = false
         currentUrl = null
         filmProbe = null
         directUrl = null
+        onDirectRetry = null
         forgetIdentity = null
         externalSubs.clear()
         pendingExternalLabel = null

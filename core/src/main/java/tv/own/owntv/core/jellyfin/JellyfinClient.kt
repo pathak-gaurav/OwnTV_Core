@@ -489,35 +489,38 @@ class JellyfinClient(context: Context, http: OkHttpClient) {
         body: JSONObject?,
         client: OkHttpClient = network,
         parse: (okhttp3.ResponseBody, Response) -> T,
-    ): T = suspendCancellableCoroutine { continuation ->
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", authHeader(auth?.token, auth?.deviceId))
-            .apply { if (body != null) post(body.toString().toRequestBody(JSON)) }
-            .build()
-        val call = client.newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                // The exception's type and text tell a wrong address from a timeout or a certificate
-                // problem; neither carries the token, which travels only in the header.
-                continuation.resumeWithException(IOException("Jellyfin connection failed: ${e.javaClass.simpleName}: ${e.message}"))
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    val value = response.use {
-                        if (!it.isSuccessful) throw Failure(it.code)
-                        parse(it.body, it)
-                    }
-                    continuation.resume(value)
-                } catch (e: Failure) {
-                    continuation.resumeWithException(e)
-                } catch (_: Exception) {
-                    continuation.resumeWithException(IOException("Invalid Jellyfin response"))
+    ): T {
+        tv.own.owntv.core.live.awaitAutomaticSyncIdle()
+        return suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder()
+                .url(url)
+                .header("Authorization", authHeader(auth?.token, auth?.deviceId))
+                .apply { if (body != null) post(body.toString().toRequestBody(JSON)) }
+                .build()
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    // The exception's type and text tell a wrong address from a timeout or a certificate
+                    // problem; neither carries the token, which travels only in the header.
+                    continuation.resumeWithException(IOException("Jellyfin connection failed: ${e.javaClass.simpleName}: ${e.message}"))
                 }
-            }
-        })
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val value = response.use {
+                            if (!it.isSuccessful) throw Failure(it.code)
+                            parse(it.body, it)
+                        }
+                        continuation.resume(value)
+                    } catch (e: Failure) {
+                        continuation.resumeWithException(e)
+                    } catch (_: Exception) {
+                        continuation.resumeWithException(IOException("Invalid Jellyfin response"))
+                    }
+                }
+            })
+        }
     }
 
     private fun authHeader(token: String?, deviceId: String?): String = buildString {

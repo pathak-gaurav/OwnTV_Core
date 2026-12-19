@@ -8,12 +8,9 @@ import tv.own.owntv.core.player.PlayerBudget
  * Films only: live has its own latency, pre-buffer and "Give up after" settings and its own reconnect
  * rules. Auto (0) uses the device defaults for depth and timeout.
  *
- * **The buffer is seconds first, memory second.** Auto keeps each engine's byte cap exactly the device
- * tier's ([PlayerBudget]). A chosen buffer used to stop at that same cap, so on a 2 GB television (48 MiB
- * on mpv, 16 MiB on ExoPlayer) a 4K film filled it after a few seconds whatever was picked. Now the cap
- * grows with the chosen seconds ([SmartBuffer]) — from the stream's bitrate where it is known — but never
- * past the device's film ceiling ([PlayerBudget.filmCeilingBytes]). The setting still reads "up to":
- * a very high-bitrate film on a small TV reaches that ceiling before the seconds run out.
+ * Auto targets a longer forward buffer without changing the startup threshold. The actual
+ * bytes are bounded by the device film ceiling and, in ExoPlayer, the Java heap cap.
+ * A high-bitrate film on a small TV can reach the byte ceiling before the duration target.
  *
  * The low-memory trim ([OwnTVPlayer.onTrimMemory]) still wins over all of this until the next load.
  */
@@ -27,11 +24,11 @@ internal object FilmNetwork {
 
     /** Seconds of film to buffer ahead: the user's choice, or the tier's. */
     fun bufferSecs(userSecs: Int, budget: PlayerBudget): Int =
-        if (userSecs > 0) userSecs else budget.cacheSecs.toIntOrNull() ?: 30
+        if (userSecs > 0) userSecs else ((budget.cacheSecs.toIntOrNull() ?: 30) * 2).coerceAtMost(300)
 
     /** mpv's `demuxer-readahead-secs`: the user's choice, or the tier's own (which differs from its cache). */
     fun readaheadSecs(userSecs: Int, budget: PlayerBudget): String =
-        if (userSecs > 0) userSecs.toString() else budget.readaheadSecs
+        bufferSecs(userSecs, budget).toString()
 
     fun mpvTimeoutSecs(userSecs: Int): Int = if (userSecs > 0) userSecs else MPV_AUTO_TIMEOUT_SECS
 

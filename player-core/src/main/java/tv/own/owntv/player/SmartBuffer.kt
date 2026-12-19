@@ -9,8 +9,8 @@ import tv.own.owntv.core.player.PlayerBudget
  * device tier's (ExoPlayer 16/48/72 MiB, mpv 48/128/256 MiB), so a 4K film on a 2 GB TV filled the cap in
  * a few seconds whatever the user picked. Here the byte cap follows the chosen seconds:
  *
- *  - **Auto (0) is untouched**: every function returns exactly the tier's value, so a user who never opened
- *    the setting gets the same buffer, on the same memory, as before.
+ *  - **Auto (0)** grows film buffers within the existing device and heap ceilings.
+ *    MPV refines the target once the media bitrate is measured.
  *  - **A chosen buffer** asks for `bitrate × seconds × headroom` when the stream's bitrate is known, or
  *    scales the tier's bytes by `chosen ÷ tier seconds` when it isn't. Either way the answer is never below
  *    the tier (choosing a buffer must never shrink today's) and never above the device's
@@ -80,10 +80,18 @@ internal object SmartBuffer {
         return roundUpToMib(wanted).coerceIn(tierBytes, ceiling)
     }
 
-    /**
-     * mpv's `demuxer-max-bytes` for a load: the tier's for live and Auto, the trim target after a
-     * low-memory signal, otherwise [filmBytes] against the tier's cache.
-     */
+    /** Additional shared byte cache, bounded by both TV class and actual Java heap. */
+    fun relayCacheMb(budget: PlayerBudget, heapBytes: Long): Int {
+        val tier = when {
+            budget.lowSpec -> 16
+            (parseMpvBytes(budget.demuxerMaxBytes) ?: 0L) >= 256 * MIB -> 256
+            else -> 96
+        }
+        val heapShareMb = (heapBytes.coerceAtLeast(0) / (6 * MIB)).coerceAtMost(tier.toLong()).toInt()
+        return heapShareMb.coerceIn(2, tier)
+    }
+
+    /** MPV keeps live's tier, while movies use a larger device-bounded forward cache. */
     fun mpvDemuxerMaxBytes(
         isLive: Boolean,
         userSecs: Int,
@@ -92,28 +100,49 @@ internal object SmartBuffer {
         trimmed: Boolean,
     ): String {
         if (trimmed) return PlayerBudget.TRIM_DEMUXER_BYTES
-        if (isLive || userSecs <= 0) return budget.demuxerMaxBytes
+        if (isLive) return budget.demuxerMaxBytes
         val tierBytes = parseMpvBytes(budget.demuxerMaxBytes) ?: return budget.demuxerMaxBytes
         val tierSecs = budget.cacheSecs.toIntOrNull() ?: DEFAULT_TIER_SECS
-        return formatMpvBytes(filmBytes(userSecs, tierBytes, tierSecs, budget.filmCeilingBytes, bitrateBps))
+        val ceiling = maxOf(tierBytes, budget.filmCeilingBytes)
+        val seconds = FilmNetwork.bufferSecs(userSecs, budget)
+        val bytes = if (userSecs == 0) {
+            val floor = minOf(ceiling, if (ceiling > tierBytes * 2) tierBytes * 2 else tierBytes + tierBytes / 2)
+            val measured = plausibleBps(bitrateBps)?.let {
+                filmBytes(seconds, tierBytes, tierSecs, ceiling, it)
+            } ?: floor
+            maxOf(floor, measured)
+        } else filmBytes(seconds, tierBytes, tierSecs, ceiling, bitrateBps)
+        return formatMpvBytes(bytes)
     }
 
-    /**
-     * The most of the app's Java heap ExoPlayer's film buffer may take: a quarter of [heapClassMb]
-     * (`ActivityManager.memoryClass`, or `largeMemoryClass` for an app that declares `largeHeap`).
-     * ExoPlayer, unlike mpv, buffers on the Java heap, so [PlayerBudget.filmCeilingBytes] (sized for the
-     * device's RAM) can be far more than the heap holds. 0 when the heap class is unknown.
-     */
-    fun exoHeapCapBytes(heapClassMb: Int): Long = heapClassMb.coerceAtLeast(0) * MIB / HEAP_SHARE_DIVISOR
+    /** ExoPlayer allocates on the Java heap, so the heap limit remains a hard bound. */
+    fun exoHeapCapBytes(heapClassMb: Int, budget: PlayerBudget? = null): Long {
+        // A larger Java heap on a capable TV can dedicate a third to forward media.
+        // The shared byte cache remains at most one sixth, leaving at least half
+        // for the catalog, UI and other Java allocations.
+        val divisor = if (budget != null && !budget.lowSpec && heapClassMb >= 512 && hasExtraHeadroom(budget))
+            3L else HEAP_SHARE_DIVISOR
+        return heapClassMb.coerceAtLeast(0) * MIB / divisor
+    }
 
-    /**
-     * ExoPlayer's `targetBufferBytes` for a film: [tierTargetBytes] (today's value) for Auto, otherwise
-     * [filmBytes] within the lower of the film ceiling and [exoHeapCapBytes]. Never below the tier's
-     * value (a cap under it means the tier wins). Clamped to Int because that is what Media3 takes.
-     */
-    fun exoTargetBytes(userSecs: Int, budget: PlayerBudget, tierTargetBytes: Int, tierSecs: Int, bitrateBps: Long?, heapClassMb: Int): Int =
-        filmBytes(userSecs, tierTargetBytes.toLong(), tierSecs, minOf(budget.filmCeilingBytes, exoHeapCapBytes(heapClassMb)), bitrateBps)
-            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    private fun hasExtraHeadroom(budget: PlayerBudget): Boolean =
+        parseMpvBytes(budget.demuxerMaxBytes)?.let { budget.filmCeilingBytes > it * 2 } == true
+
+    fun exoTargetBytes(
+        userSecs: Int, budget: PlayerBudget, tierTargetBytes: Int, tierSecs: Int,
+        bitrateBps: Long?, heapClassMb: Int,
+    ): Int {
+        val tierBytes = tierTargetBytes.toLong()
+        val heapCap = exoHeapCapBytes(heapClassMb, budget)
+        val deviceCap = maxOf(tierBytes, budget.filmCeilingBytes)
+        val ceiling = if (heapCap > 0) minOf(deviceCap, heapCap) else tierBytes
+        val seconds = FilmNetwork.bufferSecs(userSecs, budget)
+        val desired = if (userSecs == 0) {
+            val bitrateTarget = filmBytes(seconds, tierBytes, tierSecs, deviceCap, bitrateBps)
+            maxOf(if (!budget.lowSpec && hasExtraHeadroom(budget)) tierBytes * 3 else tierBytes * 2, bitrateTarget)
+        } else filmBytes(userSecs, tierBytes, tierSecs, deviceCap, bitrateBps)
+        return minOf(desired, ceiling).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    }
 
     /** "48MiB" / "512KiB" / "1GiB" / "1048576" → bytes; null for anything else. */
     fun parseMpvBytes(spec: String): Long? {

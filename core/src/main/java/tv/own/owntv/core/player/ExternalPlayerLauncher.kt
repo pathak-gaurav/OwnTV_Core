@@ -74,8 +74,23 @@ class ExternalPlayerLauncher(private val context: Context) {
         return false
     }
 
-    fun recover(section: String, url: String, title: String?, ua: String?, headers: String?, position: Long, start: (Intent) -> Unit): Boolean {
+    /** OwnTV's platform-player screen. The explicit component is private to the host app. */
+    fun openNative(url: String, title: String?, userAgent: String?, headers: String?, position: Long,
+                   start: (Intent) -> Unit, sourceId: Long = -1): Boolean {
+        val uri = url.toUri()
+        if (uri.scheme?.lowercase() !in listOf("http", "https")) return false
+        val intent = Intent().setClassName(context.packageName, "tv.own.owntv.player.NativePlayerActivity")
+            .setData(uri)
+            .putExtra("title", title)
+            .putExtra("position", position.coerceAtLeast(0))
+            .putExtra("source_id", sourceId)
+        applyHeaders(intent, url, userAgent, headers)
+        return runCatching { start(intent) }.isSuccess
+    }
+
+    fun recover(section: String, url: String, title: String?, ua: String?, headers: String?, position: Long, start: (Intent) -> Unit, sourceId: Long = -1): Boolean {
         val pref = preferred(section)
+        if (pref == "fallback:native") return openNative(url, title, ua, headers, position, start, sourceId)
         return pref.startsWith("fallback:") && launchPackage(pref.substringAfter(':'), url, title, ua, headers, position, start)
     }
 

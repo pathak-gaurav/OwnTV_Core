@@ -1,11 +1,14 @@
 package tv.own.owntv.core.live
 
 import android.util.Log
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 
 /**
  * Which playlist the user is watching right now, so background work can step out of its way.
@@ -35,20 +38,25 @@ import kotlinx.coroutines.flow.update
 class WatchSession {
 
     private val _watching = MutableStateFlow<Set<Long>>(emptySet())
+    private val shellSources = mutableSetOf<Long>()
+    private val auxiliarySources = mutableSetOf<Long>()
+    private fun publish() { _watching.value = shellSources + auxiliarySources }
 
     /** The playlists currently on screen. A set, because Multiview can show several at once. */
     val watching: StateFlow<Set<Long>> = _watching.asStateFlow()
 
     /** The user started watching something from [sourceId]. Safe to call twice. */
-    fun open(sourceId: Long) {
+    @Synchronized fun open(sourceId: Long) {
         if (sourceId < 0) return
-        _watching.update { it + sourceId }
+        shellSources.add(sourceId)
+        publish()
         Log.i(TAG, "watch open sourceId=$sourceId watching=${_watching.value}")
     }
 
     /** Playback of [sourceId] stopped. Safe to call for a session that was never opened. */
-    fun close(sourceId: Long) {
-        _watching.update { it - sourceId }
+    @Synchronized fun close(sourceId: Long) {
+        shellSources.remove(sourceId)
+        publish()
         Log.i(TAG, "watch close sourceId=$sourceId watching=${_watching.value}")
     }
 
@@ -56,8 +64,19 @@ class WatchSession {
      * Nothing is playing at all — what a player screen calls when it is torn down and cannot say
      * which source it held. Cheaper and safer than leaking a session.
      */
-    fun closeAll() {
-        _watching.value = emptySet()
+    @Synchronized fun closeAll() {
+        shellSources.clear()
+        auxiliarySources.clear()
+        publish()
+    }
+
+    @Synchronized fun openAuxiliary(sourceId: Long) {
+        if (sourceId >= 0) { auxiliarySources.add(sourceId); publish() }
+    }
+
+    @Synchronized fun closeAuxiliary(sourceId: Long) {
+        auxiliarySources.remove(sourceId)
+        publish()
     }
 
     fun isWatching(sourceId: Long): Boolean = sourceId in _watching.value
@@ -67,7 +86,22 @@ class WatchSession {
         _watching.first { it.isEmpty() }
     }
 
+    /** Automatic refreshes yield between network requests. An in-flight streamed
+     * response is allowed to finish so a partial catalog cannot lose its rows. */
+    suspend fun <T> withAutomaticPriority(block: suspend () -> T): T =
+        withContext(AutomaticSyncPriority(this)) { block() }
+
     private companion object {
         const val TAG = "WatchSession"
     }
+}
+
+private class AutomaticSyncPriority(val session: WatchSession) :
+    AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<AutomaticSyncPriority>
+}
+
+/** Used at HTTP request boundaries, never inside the response parser or DB transaction. */
+internal suspend fun awaitAutomaticSyncIdle() {
+    currentCoroutineContext()[AutomaticSyncPriority]?.session?.awaitIdle()
 }

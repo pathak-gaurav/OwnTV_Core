@@ -682,4 +682,27 @@
     <!-- Translators: Path field in the music player. -->
     <string name="audio_file">File</string>
     <string name="film_start_stats">Start %1$d ms  /  %2$d stalls  /  %3$d ms waiting</string>
+    <string name="film_native_player">Android Native Player</string>
+    <string name="film_native_opening">Preparing video...</string>
+    <string name="film_native_error">Android Native Player could not play this video (%1$d, %2$d). Retry or go back.</string>
+    <string name="film_native_play">Play</string>
+    <string name="film_native_pause">Pause</string>
+    <string name="film_native_rewind">-15 s</string>
+    <string name="film_native_forward">+15 s</string>
+    <string name="film_native_audio">Audio tracks</string>
+    <string name="film_native_subtitles">Subtitle tracks</string>
+    <string name="film_native_track">Track %1$d - %2$s</string>
+    <string name="film_native_status">Start %1$d ms / Buffer %2$d%% / Seek %3$d ms</string>
+    <string name="film_performance_label">Playback timing</string>
+    <string name="film_seek_label">Last seek</string>
+    <string name="film_network_label">Download</string>
+    <string name="film_cache_label">Movie cache</string>
+    <string name="film_preloaded">Preloaded</string>
+    <string name="film_seek_stats">%1$d ms to resume</string>
+    <string name="film_network_stats">%1$d Mbps / %2$d of %3$d requests / HTTP %4$d</string>
+    <string name="film_cache_stats">%1$d MiB RAM / %2$d MiB disk / %3$d hits</string>
+    <string name="film_live_tune_stats">Channel start %1$d ms</string>
+    <string name="film_live_position_stats">Channel first position %1$d ms</string>
+    <string name="film_prepared_tracks">Prepared %1$s / %2$dx%3$d / %4$d audio tracks</string>
+    <string name="film_first_position">First position</string>
 </resources>

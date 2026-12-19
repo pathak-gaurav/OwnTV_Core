@@ -2,6 +2,9 @@ package tv.own.owntv.core.repository
 
 import android.os.SystemClock
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -150,25 +153,29 @@ class SourceRepository(
             .onSuccess { Log.i(TAG, "userData export sourceId=${source.id} rows=${it.length()} ${it.typeCounts()} ms=${SystemClock.elapsedRealtime() - snapshotStartedAt}") }
             .onFailure { Log.w(TAG, "userData export failed sourceId=${source.id} ms=${SystemClock.elapsedRealtime() - snapshotStartedAt}", it) }
             .getOrNull()
+        suspend fun relink(purge: Boolean) {
+            val relinkStartedAt = SystemClock.elapsedRealtime()
+            // Serialized: parallel source syncs must not relink against another mid-flight pass.
+            relinkMutex.withLock {
+                runCatching { userData.relinkAfterSync(snapshot ?: org.json.JSONArray(), purge = purge) }
+                    .onSuccess { Log.i(TAG, "userData relink sourceId=${source.id} rows=${snapshot?.length() ?: 0} purge=$purge ms=${SystemClock.elapsedRealtime() - relinkStartedAt}") }
+                    .onFailure { Log.w(TAG, "userData relink failed sourceId=${source.id} ms=${SystemClock.elapsedRealtime() - relinkStartedAt}", it) }
+            }
+        }
         val coreStartedAt = SystemClock.elapsedRealtime()
-        val (result, _) = syncManager.sync(source, onProgress, contentTypes, forcePrune)
+        val result = try {
+            syncManager.sync(source, onProgress, contentTypes, forcePrune).first
+        } catch (cancelled: CancellationException) {
+            // WorkManager can stop an automatic refresh while it is yielding to playback.
+            // Some batches may already have changed row identities. Relink without pruning
+            // before propagating cancellation, so favorites/history/resume remain usable.
+            withContext(NonCancellable) { relink(false) }
+            throw cancelled
+        }
         Log.i(TAG, "core sync sourceId=${source.id} result=${result.name()} ms=${SystemClock.elapsedRealtime() - coreStartedAt}")
-        // Always re-attach the snapshot to the new ids — a failed/cancelled sync can still have
-        // rewritten some rows (M3U is clear-then-insert; Xtream REPLACE-upserts renumber ids), and
-        // without a relink those favorites/history/resume entries turn invisible until a later
-        // successful sync. Purging genuinely-gone rows is only allowed after a complete enabled
-        // success: a partial content-type sync never touched the other types, and a failure proves
-        // nothing. Off sections retain cache + user data, so their favorites stay resolvable.
         val effective = contentTypes.effectiveFor(source)
         val purge = result is SyncResult.Success && effective.isCompleteFor(SyncContentTypes.enabledFor(source))
-        val relinkStartedAt = SystemClock.elapsedRealtime()
-        // Serialized: parallel source syncs (startup refresh runs every source at once) must not
-        // relink/purge against each other's mid-flight state.
-        relinkMutex.withLock {
-            runCatching { userData.relinkAfterSync(snapshot ?: org.json.JSONArray(), purge = purge) }
-                .onSuccess { Log.i(TAG, "userData relink sourceId=${source.id} rows=${snapshot?.length() ?: 0} purge=$purge ms=${SystemClock.elapsedRealtime() - relinkStartedAt}") }
-                .onFailure { Log.w(TAG, "userData relink failed sourceId=${source.id} ms=${SystemClock.elapsedRealtime() - relinkStartedAt}", it) }
-        }
+        withContext(NonCancellable) { relink(purge) }
         // Episodes are fetched lazily on show-open, never by the syncer, so a resync would otherwise
         // leave every already-opened show frozen on the episode list it cached the first time.
         // Zeroing the stamps makes the user's "I'll just resync" actually refresh them, on demand

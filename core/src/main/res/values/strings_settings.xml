@@ -3453,5 +3453,8 @@
     <string name="film_player_section">%1$s · %2$s</string>
     <string name="film_player_trust">Only choose a trusted app. Stream links can contain account details. Protected videos stay in OwnTV.</string>
     <string name="film_parallel">Parallel movie loading</string>
-    <string name="film_parallel_description">Use up to two connections for compatible movies and episodes when the playlist allows it. Turn off if playback slows down or another TV shares your account. Changes apply on the next play.</string>
+    <string name="film_parallel_description">Use up to four adaptive connections for compatible movies and episodes when the playlist allows it. Turn off if playback slows down or another TV shares your account. Changes apply on the next play.</string>
+    <string name="film_disk_cache">Temporary movie cache</string>
+    <string name="film_disk_cache_description">Reuse downloaded movie data for seeking and retries. Press to cycle Off, 256 MiB, 512 MiB, 1 GiB, 2 GiB and 4 GiB. Cleared when playback stops. Free storage is reserved automatically.</string>
+    <string name="film_disk_cache_size">%1$d MiB</string>
 </resources>

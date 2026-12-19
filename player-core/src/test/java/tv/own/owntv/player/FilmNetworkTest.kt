@@ -5,15 +5,15 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import tv.own.owntv.core.player.PlayerBudget
 
-/** Films' buffer, timeout and reconnects; every Auto must be what the engines did before. */
+/** Film forward buffer, timeout and reconnect policy. */
 class FilmNetworkTest {
 
     private val lowSpec = PlayerBudget("48MiB", "16MiB", readaheadSecs = "10", cacheSecs = "30", lowSpec = true)
 
     @Test
-    fun `Auto keeps the device tier and mpv's own timeout`() {
-        assertEquals(30, FilmNetwork.bufferSecs(0, lowSpec))
-        assertEquals("10", FilmNetwork.readaheadSecs(0, lowSpec))
+    fun `Auto increases forward duration and keeps the existing timeout`() {
+        assertEquals(60, FilmNetwork.bufferSecs(0, lowSpec))
+        assertEquals("60", FilmNetwork.readaheadSecs(0, lowSpec))
         assertEquals(60, FilmNetwork.mpvTimeoutSecs(0))
     }
 
@@ -49,11 +49,10 @@ class FilmNetworkTest {
     }
 
     @Test
-    fun `Auto seconds still feed both engines exactly as before`() {
-        // The byte side of Auto lives in SmartBufferTest; the seconds side must not move either.
+    fun `Auto targets the larger forward duration on both engines`() {
         val mid = PlayerBudget("128MiB", "32MiB", readaheadSecs = "30", cacheSecs = "60", lowSpec = false)
-        assertEquals(60, FilmNetwork.bufferSecs(0, mid))
-        assertEquals("30", FilmNetwork.readaheadSecs(0, mid))
+        assertEquals(120, FilmNetwork.bufferSecs(0, mid))
+        assertEquals("120", FilmNetwork.readaheadSecs(0, mid))
     }
 
     @Test

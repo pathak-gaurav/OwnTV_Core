@@ -49,6 +49,7 @@ class HttpClient(private val client: OkHttpClient) {
         var attempt = 1
         while (attempt <= attempts) {
             coroutineContext.ensureActive()
+            tv.own.owntv.core.live.awaitAutomaticSyncIdle()
             val call = client.newCall(request)
             val cancellationHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
                 if (cause is CancellationException) call.cancel()

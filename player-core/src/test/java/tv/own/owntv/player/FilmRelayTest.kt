@@ -16,10 +16,12 @@ import kotlin.concurrent.thread
 class FilmRelayTest {
     private val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
     private val data = ByteArray(1_400_090) { (it % 251).toByte() }.apply { "ftyp".toByteArray().copyInto(this, 4) }
-    private inner class Origin(val mode: String = "") : Closeable {
+    private inner class Origin(val mode: String = "", payload: ByteArray? = null) : Closeable {
+        private val movieBytes = payload ?: data
         val listener = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val url = "http://127.0.0.1:${listener.localPort}/movie.mp4"
         val starts = CopyOnWriteArrayList<Int>()
+        val ends = CopyOnWriteArrayList<Int>()
         val active = AtomicInteger()
         val peak = AtomicInteger()
         val pairs = CountDownLatch(2)
@@ -37,8 +39,9 @@ class FilmRelayTest {
                                 val lines = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
                                 val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter("bytes=")
                                 val first = range?.substringBefore('-')?.toInt() ?: 0
-                                val last = if (mode == "ignored") data.lastIndex else minOf(range?.substringAfter('-')?.toIntOrNull() ?: data.lastIndex, data.lastIndex)
+                                val last = if (mode == "ignored") movieBytes.lastIndex else minOf(range?.substringAfter('-')?.toIntOrNull() ?: movieBytes.lastIndex, movieBytes.lastIndex)
                                 starts.add(first)
+                                ends.add(last)
                                 val n = active.incrementAndGet()
                                 peak.updateAndGet { maxOf(it, n) }
                                 try {
@@ -63,15 +66,15 @@ class FilmRelayTest {
                                     }
                                     val status = if (range == null || mode == "ignored") "200 OK" else "206 Partial Content"
                                     val offset = if (mode == "bad") first + 1 else first
-                                    output.write(("HTTP/1.1 $status\r\nContent-Range: bytes $offset-$last/${data.size}\r\n" +
+                                    output.write(("HTTP/1.1 $status\r\nContent-Range: bytes $offset-$last/${movieBytes.size}\r\n" +
                                         "ETag: $tag\r\nContent-Length: ${last - first + 1}\r\nConnection: close\r\n\r\n").toByteArray())
                                     if (mode == "split" && first == 0) {
-                                        output.write(data, 0, 4096)
+                                        output.write(movieBytes, 0, 4096)
                                         output.flush()
                                         entered.countDown()
                                         release.await(5, TimeUnit.SECONDS)
-                                        output.write(data, 4096, last - 4095)
-                                    } else output.write(data, first, last - first + 1)
+                                        output.write(movieBytes, 4096, last - 4095)
+                                    } else output.write(movieBytes, first, last - first + 1)
                                 } finally { active.decrementAndGet() }
                             }
                         }
@@ -172,6 +175,7 @@ class FilmRelayTest {
         Origin().use { source ->
             FilmRelay(client, source.url, "test", true).use { relay ->
                 get(relay, "bytes=0-1023").use { assertEquals(1024, it.body.bytes().size) }
+                assertEquals(1023, source.ends.first())
                 relay.predict(500L, 1000L)
                 val predicted = data.size / 2 - 65536
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
@@ -183,6 +187,102 @@ class FilmRelayTest {
                 relay.trim()
                 get(relay, "bytes=0-50").use { assertArrayEquals(data.copyOfRange(0, 51), it.body.bytes()) }
                 assertEquals(2, source.starts.count { it == 0 })
+            }
+        }
+    }
+
+    @Test fun preparedPrefixIsReusedByBothReaders() {
+        Origin().use { source ->
+            FilmRelay(client, source.url, "test", true).use { relay ->
+                assertTrue(relay.preload())
+                assertEquals(listOf(0), source.starts.toList())
+                get(relay, "bytes=0-32767").use {
+                    assertArrayEquals(data.copyOfRange(0, 32768), it.body.bytes())
+                }
+                relay.detachReader()
+                get(relay, "bytes=10-32767").use {
+                    assertArrayEquals(data.copyOfRange(10, 32768), it.body.bytes())
+                }
+                assertEquals(listOf(0), source.starts.toList())
+                assertFalse(source.invalid)
+            }
+        }
+    }
+
+    @Test fun evictedRamBlockCanBeReadFromDiskAndIsRemovedOnClose() {
+        val root = java.nio.file.Files.createTempDirectory("film-test").toFile()
+        try {
+            org.junit.Assume.assumeTrue(root.usableSpace > 520L * 1024 * 1024)
+            val payload = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+                .apply { "ftyp".toByteArray().copyInto(this, 4) }
+            Origin(payload = payload).use { source ->
+                FilmRelay(client, source.url, "test", true, diskRoot = root, ramCacheMb = 2).use { relay ->
+                    get(relay).use { assertArrayEquals(payload, it.body.bytes()) }
+                    val before = source.starts.size
+                    get(relay, "bytes=0-8191").use {
+                        assertArrayEquals(payload.copyOfRange(0, 8192), it.body.bytes())
+                    }
+                    assertEquals(before, source.starts.size)
+                    assertTrue(root.walkTopDown().any { it.isFile })
+                }
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                while (root.walkTopDown().any { it.isFile } && System.nanoTime() < deadline) Thread.sleep(10)
+                assertFalse(root.walkTopDown().any { it.isFile })
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun preparedMp4TailIsReusedWithoutAnotherOriginRequest() {
+        val payload = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+            .apply { "ftyp".toByteArray().copyInto(this, 4) }
+        Origin(payload = payload).use { source ->
+            FilmRelay(client, source.url, "test", true).use { relay ->
+                assertTrue(relay.preload())
+                assertTrue(relay.preloadIndex())
+                val before = source.starts.size
+                val start = payload.size - 4096
+                get(relay, "bytes=$start-").use {
+                    assertArrayEquals(payload.copyOfRange(start, payload.size), it.body.bytes())
+                }
+                assertEquals(before, source.starts.size)
+            }
+        }
+    }
+
+    @Test fun diskCacheCanBeDisabledWithoutDiscardingRam() {
+        val root = java.nio.file.Files.createTempDirectory("film-disabled").toFile()
+        try {
+            val payload = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+                .apply { "ftyp".toByteArray().copyInto(this, 4) }
+            Origin(payload = payload).use { source ->
+                FilmRelay(client, source.url, "test", true, diskRoot = root, diskCacheMb = 0, ramCacheMb = 2).use { relay ->
+                    get(relay).use { assertArrayEquals(payload, it.body.bytes()) }
+                    val metrics = relay.metrics()
+                    assertEquals(0L, metrics.diskBytes)
+                    assertTrue(metrics.ramBytes > 0)
+                    assertFalse(root.walkTopDown().any { it.isFile })
+                }
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun learnedRouteNeedsRepeatedMeaningfulTimingEvidence() {
+        val performance = FilmEnginePerformance()
+        repeat(3) { performance.record(false, 2500) }
+        assertNull(performance.preferredEngine())
+        repeat(3) { performance.record(true, 500) }
+        assertEquals(true, performance.preferredEngine())
+    }
+
+    @Test fun explicitSingleConnectionNeverStartsParallelReads() {
+        Origin().use { source ->
+            FilmRelay(client, source.url, "test", true, connectionLimit = 1).use { relay ->
+                get(relay).use { assertArrayEquals(data, it.body.bytes()) }
+                assertTrue(relay.stats.startsWith("1"))
             }
         }
     }

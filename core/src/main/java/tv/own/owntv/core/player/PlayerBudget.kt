@@ -23,10 +23,10 @@ data class PlayerBudget(
     val lowSpec: Boolean,
     /**
      * The most a film's forward buffer may hold when the user picked a Film buffer (Settings → Player
-     * → Streaming), in either engine; ExoPlayer is held lower still, to a quarter of the Java heap, because it
-     * buffers there rather than in native memory (`SmartBuffer.exoHeapCapBytes`). Auto never reaches it:
-     * Auto keeps exactly [demuxerMaxBytes] on mpv and ExoPlayer's tier target. 0 (the default) means "no raise", so the tier's own bytes stay the ceiling
-     * for any caller that doesn't set it. See `SmartBuffer` in player-core.
+     * → Streaming), in either engine; ExoPlayer is held lower still, to a fraction of the Java heap, because it
+     * buffers there rather than in native memory (`SmartBuffer.exoHeapCapBytes`). Both Auto
+     * and explicit movie buffer targets respect this ceiling. A value of 0 means no increase
+     * above the base tier's bytes. See `SmartBuffer` in player-core.
      */
     val filmCeilingBytes: Long = 0L,
 ) {
@@ -36,17 +36,20 @@ data class PlayerBudget(
 
         private const val MIB = 1024L * 1024L
 
-        /**
-         * Film ceilings are twice each tier's mpv cache, the same 2x headroom the live buffer allows a
-         * TV-class device (LiveBuffer.targetBufferBytes). On a 2 GB TV that keeps a film under ~100 MB of
-         * buffer, still well inside the ~180 MB player budget described above.
-         */
-        const val LOW_FILM_CEILING_BYTES = 96 * MIB
-        const val MID_FILM_CEILING_BYTES = 256 * MIB
-        const val HIGH_FILM_CEILING_BYTES = 512 * MIB
+        /** Maximum forward movie cache on each physical memory class. */
+        const val LOW_FILM_CEILING_BYTES = 128 * MIB
+        const val MID_FILM_CEILING_BYTES = 512 * MIB
+        const val HIGH_FILM_CEILING_BYTES = 1024 * MIB
 
-        // Total RAM never changes, so the answer is worked out once per process and shared by every
-        // engine build, the diagnostics log and the settings repository.
+        /** Keep the previous proven ceiling when there is little memory headroom. */
+        private fun filmCeiling(info: ActivityManager.MemoryInfo, conservative: Long, maximum: Long): Long {
+            if (info.lowMemory) return conservative
+            val headroom = ((info.availMem - info.threshold).coerceAtLeast(0L) / 2 / MIB) * MIB
+            return headroom.coerceIn(conservative, maximum)
+        }
+
+        // Establish the device tier and initial available-memory ceiling once per process.
+        // Playback memory-pressure callbacks still reduce the active cache.
         @Volatile private var cached: PlayerBudget? = null
 
         fun of(context: Context): PlayerBudget = cached ?: compute(context).also { cached = it }
@@ -57,21 +60,22 @@ data class PlayerBudget(
             val totalGb = info.totalMem / (1024.0 * 1024.0 * 1024.0)
             return when {
                 am.isLowRamDevice || totalGb < 3.0 -> PlayerBudget(
-                    // TV-class (1.5–2.5 GB total): keep the whole player well under ~180 MB PSS.
+                    // TV-class: retain the cautious low-RAM cap unless memory headroom permits more.
                     demuxerMaxBytes = "48MiB", demuxerBackBytes = "16MiB",
                     readaheadSecs = "10", cacheSecs = "30", lowSpec = true,
-                    filmCeilingBytes = LOW_FILM_CEILING_BYTES,
+                    filmCeilingBytes = if (am.isLowRamDevice) 96 * MIB
+                    else filmCeiling(info, 96 * MIB, LOW_FILM_CEILING_BYTES),
                 )
                 totalGb < 6.0 -> PlayerBudget(
                     demuxerMaxBytes = "128MiB", demuxerBackBytes = "32MiB",
                     readaheadSecs = "30", cacheSecs = "60", lowSpec = false,
-                    filmCeilingBytes = MID_FILM_CEILING_BYTES,
+                    filmCeilingBytes = filmCeiling(info, 256 * MIB, MID_FILM_CEILING_BYTES),
                 )
                 else -> PlayerBudget(
                     // RAM-rich devices (emulators, high-end boxes) keep the deep 4K/8K read-ahead.
                     demuxerMaxBytes = "256MiB", demuxerBackBytes = "64MiB",
                     readaheadSecs = "60", cacheSecs = "120", lowSpec = false,
-                    filmCeilingBytes = HIGH_FILM_CEILING_BYTES,
+                    filmCeilingBytes = filmCeiling(info, 512 * MIB, HIGH_FILM_CEILING_BYTES),
                 )
             }
         }

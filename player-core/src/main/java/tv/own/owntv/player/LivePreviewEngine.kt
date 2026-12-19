@@ -678,6 +678,8 @@ class LivePreviewEngine(
                 ),
             )
         }
+        lastTuneMs?.let { out += StreamInfoRow(StreamInfoLabel.PERFORMANCE, StreamInfoValue.Raw(
+            context.getString(tv.own.owntv.core.R.string.film_live_tune_stats, it))) }
         currentUrl?.let { out += StreamInfoRow(StreamInfoLabel.SOURCE, StreamInfoValue.Source(HttpClient.redactUrl(it))) }
         return out
     }
@@ -839,6 +841,7 @@ class LivePreviewEngine(
     // The first rendered frame of a load is also the answer to "how long did this tune take?", so it is
     // logged with the elapsed time since play(). It is the number the Happy Eyeballs measurement reads.
     private val firstFrameGate = FirstFrameGate()
+    @Volatile private var lastTuneMs: Long? = null
     private val frameListener = VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
         frameCounter.incrementAndGet()
         ptsRate.add(presentationTimeUs)
@@ -849,6 +852,7 @@ class LivePreviewEngine(
             val now = android.os.SystemClock.elapsedRealtime()
             // A CH+/− press that led here adds the whole wait the user saw, including the app's zap delay.
             val sincePress = ZapTiming.sincePress(t.pressAtMs, now)
+            lastTuneMs = sincePress ?: (now - t.startedMs)
             LiveDiagnosticsLog.event("first frame after ${now - t.startedMs}ms${ZapTiming.pressSuffix(sincePress)}")
         }
     }
@@ -1672,6 +1676,7 @@ class LivePreviewEngine(
         // [TuneState], so forgetting it is one assignment that cannot be partially done.
         tune = TuneState(playStartedMs = android.os.SystemClock.elapsedRealtime())
         // The CH+/− press that caused this tune (if any) is claimed now, so only this tune is timed from it.
+        lastTuneMs = null
         firstFrameGate.arm(tune.playStartedMs, ZapTiming.shared.claim(tune.playStartedMs))
         deadlineMisses.set(0); deadlineArmed = false
         cancelPrepareOnSurface() // the previous channel's held prepare

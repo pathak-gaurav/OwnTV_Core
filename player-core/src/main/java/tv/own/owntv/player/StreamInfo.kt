@@ -8,7 +8,7 @@ import java.util.Locale
 import tv.own.owntv.core.R
 
 /** Stable labels and typed values for the technical stream overlay. */
-enum class StreamInfoLabel { ENGINE, FORMAT, SOURCE, VIDEO, HDR, INTERLACING, BITRATE, DECODER, AUDIO, AUDIO_OUTPUT, BUFFER, LIVE_BUFFER }
+enum class StreamInfoLabel { ENGINE, FORMAT, SOURCE, VIDEO, HDR, INTERLACING, BITRATE, DECODER, AUDIO, AUDIO_OUTPUT, BUFFER, LIVE_BUFFER, PERFORMANCE, SEEK, NETWORK, CACHE }
 
 enum class StreamEngine { MPV, EXOPLAYER }
 
@@ -94,6 +94,10 @@ val StreamInfoLabel.titleRes: Int
         StreamInfoLabel.AUDIO_OUTPUT -> R.string.player_stream_audio_output
         StreamInfoLabel.BUFFER -> R.string.player_stream_buffer
         StreamInfoLabel.LIVE_BUFFER -> R.string.player_stream_live_buffer
+        StreamInfoLabel.PERFORMANCE -> R.string.film_performance_label
+        StreamInfoLabel.SEEK -> R.string.film_seek_label
+        StreamInfoLabel.NETWORK -> R.string.film_network_label
+        StreamInfoLabel.CACHE -> R.string.film_cache_label
     }
 
 /**

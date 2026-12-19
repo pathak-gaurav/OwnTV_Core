@@ -88,9 +88,14 @@ class CatalogSyncWorker(
         }
 
         val syncStartedAt = SystemClock.elapsedRealtime()
-        val result = sourceRepository.sync(source, onProgress = { stage ->
-            progressPublisher.publish(stage)
-        }, contentTypes = contentTypes, forcePrune = forcePrune)
+        val sync: suspend () -> SyncResult = {
+            sourceRepository.sync(source, onProgress = { stage ->
+                progressPublisher.publish(stage)
+            }, contentTypes = contentTypes, forcePrune = forcePrune)
+        }
+        val result = if (reason == tv.own.owntv.core.sync.AutoRefresh.REASON && source.lastSyncAt != null)
+            watchSession.withAutomaticPriority(sync)
+        else sync()
         progressPublisher.flush()
         Log.i(TAG, "SourceRepository.sync finished sourceId=${source.id} result=${result.name()} ms=${SystemClock.elapsedRealtime() - syncStartedAt}")
 

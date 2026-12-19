@@ -81,7 +81,7 @@ internal object MpvLoadOptions {
         set("stream-lavf-o", streamLavfO)
         // A film's own buffer and network timeout (Settings; 0 = Auto = the values used before).
         // Set on every load, live included, so a channel after a film gets the device's values back.
-        // demuxer-max-bytes follows the choice too (SmartBuffer): the tier's for live and Auto, a chosen
+        // demuxer-max-bytes follows the choice too (SmartBuffer): the tier's for live, a device-bounded
         // buffer's own size (within the device's film ceiling) for a film. Set on every load, so a channel
         // after a film never inherits the film's bigger cache. A low-memory trim since this load began
         // still wins — the trim is cleared only by the next load's restore.

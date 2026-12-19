@@ -834,6 +834,7 @@ open class StalkerClient(okHttpClient: OkHttpClient) {
     private suspend fun requestToFile(
         url: String, mac: String, token: String?, userAgent: String?, dest: File,
     ): Long = withContext(Dispatchers.IO) {
+        tv.own.owntv.core.live.awaitAutomaticSyncIdle()
         val call = client.newCall(portalRequest(url, mac, token, userAgent))
         val coroutineContext = currentCoroutineContext()
         val startedAt = SystemClock.elapsedRealtime()
@@ -889,6 +890,7 @@ open class StalkerClient(okHttpClient: OkHttpClient) {
         scalarJs: Boolean = false,
         parseJs: suspend (JsonReader) -> T,
     ): T = withContext(Dispatchers.IO) {
+        tv.own.owntv.core.live.awaitAutomaticSyncIdle()
         val httpRequest = portalRequest(url, mac, token, userAgent)
 
         val coroutineContext = currentCoroutineContext()

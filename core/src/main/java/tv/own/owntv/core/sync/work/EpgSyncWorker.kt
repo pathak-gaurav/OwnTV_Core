@@ -71,9 +71,14 @@ class EpgSyncWorker(
             .onFailure { Log.i(TAG, "EPG sync stays in the background: ${it.message}") }
 
         try {
-            val programmes = epgRepository.refreshUrl(source.id, source.url, source.userAgent) { channels, count ->
-                progress.publish(channels, count)
+            val refresh = suspend {
+                epgRepository.refreshUrl(source.id, source.url, source.userAgent) { channels, count ->
+                    progress.publish(channels, count)
+                }
             }
+            val programmes = if (reason == tv.own.owntv.core.sync.AutoRefresh.REASON)
+                watchSession.withAutomaticPriority(refresh)
+            else refresh()
             progress.flush()
             store.setSynced(source.id, System.currentTimeMillis(), null)
             // A series rule is a standing instruction about programmes that do not exist in the

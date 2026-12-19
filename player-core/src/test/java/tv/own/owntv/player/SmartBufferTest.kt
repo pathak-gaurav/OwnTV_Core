@@ -5,12 +5,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import tv.own.owntv.core.player.PlayerBudget
 
-/** The Film buffer reaching memory: Auto and live untouched, a choice bounded by tier and ceiling. */
+/** Film buffers grow within the memory and heap ceilings; live keeps its own budget. */
 class SmartBufferTest {
 
     private val mib = 1024L * 1024L
 
-    /** A heap class whose quarter (128 MiB) never binds below the low tier's 96 MiB film ceiling. */
+    /** A heap class whose quarter equals the low tier's 128 MiB ceiling. */
     private val roomyHeapMb = 512
 
     // The three tiers exactly as PlayerBudget.compute builds them.
@@ -27,22 +27,41 @@ class SmartBufferTest {
     // --- Auto -------------------------------------------------------------------------------------
 
     @Test
-    fun `Auto keeps every tier's mpv cache exactly`() {
-        assertEquals("48MiB", mpvFilm(low, 0))
-        assertEquals("128MiB", mpvFilm(mid, 0))
-        assertEquals("256MiB", mpvFilm(high, 0))
+    fun `Auto increases every tier's initial movie cache`() {
+        assertEquals("96MiB", mpvFilm(low, 0))
+        assertEquals("256MiB", mpvFilm(mid, 0))
+        assertEquals("512MiB", mpvFilm(high, 0))
     }
 
     @Test
-    fun `Auto ignores even a known bitrate`() {
-        assertEquals("48MiB", mpvFilm(low, 0, bps = 25_000_000))
+    fun `limited memory headroom retains the conservative automatic targets`() {
+        assertEquals("72MiB", mpvFilm(low.copy(filmCeilingBytes = 96 * mib), 0))
+        assertEquals("192MiB", mpvFilm(mid.copy(filmCeilingBytes = 256 * mib), 0))
+        assertEquals("384MiB", mpvFilm(high.copy(filmCeilingBytes = 512 * mib), 0))
+        assertEquals(128 * mib, SmartBuffer.exoHeapCapBytes(512, mid.copy(filmCeilingBytes = 256 * mib)))
+    }
+
+    @Test
+    fun `Auto uses a measured bitrate and respects the film ceiling`() {
+        assertEquals("128MiB", mpvFilm(low, 0, bps = 25_000_000))
         assertEquals(16 * mib, SmartBuffer.filmBytes(0, 16 * mib, 30, 96 * mib, 25_000_000))
     }
 
     @Test
-    fun `Auto keeps ExoPlayer's tier target exactly`() {
-        assertEquals((16 * mib).toInt(), SmartBuffer.exoTargetBytes(0, low, (16 * mib).toInt(), 30, null, roomyHeapMb))
-        assertEquals((48 * mib).toInt(), SmartBuffer.exoTargetBytes(0, mid, (48 * mib).toInt(), 60, 40_000_000, roomyHeapMb))
+    fun `Auto increases ExoPlayer's ordinary target within the heap ceiling`() {
+        assertEquals((32 * mib).toInt(), SmartBuffer.exoTargetBytes(0, low, (16 * mib).toInt(), 30, null, roomyHeapMb))
+        assertEquals(SmartBuffer.exoHeapCapBytes(roomyHeapMb, mid).toInt(),
+            SmartBuffer.exoTargetBytes(0, mid, (48 * mib).toInt(), 60, 40_000_000, roomyHeapMb))
+    }
+
+    @Test
+    fun `shared movie RAM cache grows by device and available heap`() {
+        assertEquals(16, SmartBuffer.relayCacheMb(low, 128 * mib))
+        assertEquals(85, SmartBuffer.relayCacheMb(mid, 512 * mib))
+        assertEquals(96, SmartBuffer.relayCacheMb(mid, 768 * mib))
+        assertEquals(170, SmartBuffer.relayCacheMb(high, 1024 * mib))
+        assertEquals(256, SmartBuffer.relayCacheMb(high, 2048 * mib))
+        assertEquals(16, SmartBuffer.relayCacheMb(high, 96 * mib))
     }
 
     // --- Live -------------------------------------------------------------------------------------
@@ -59,10 +78,11 @@ class SmartBufferTest {
 
     @Test
     fun `a long buffer reaches each tier's film ceiling and no further`() {
-        assertEquals("96MiB", mpvFilm(low, 300))
-        assertEquals("256MiB", mpvFilm(mid, 300))
-        assertEquals("512MiB", mpvFilm(high, 300))
-        assertEquals("96MiB", mpvFilm(low, 300, bps = 80_000_000))
+        assertEquals("128MiB", mpvFilm(low, 300))
+        assertEquals("512MiB", mpvFilm(mid, 300))
+        assertEquals("640MiB", mpvFilm(high, 300))
+        assertEquals("1024MiB", mpvFilm(high, 300, bps = 80_000_000))
+        assertEquals("128MiB", mpvFilm(low, 300, bps = 80_000_000))
     }
 
     @Test
@@ -70,8 +90,8 @@ class SmartBufferTest {
         val tier = (16 * mib).toInt()
         // 60 s on a 30 s tier: twice the tier's bytes.
         assertEquals((32 * mib).toInt(), SmartBuffer.exoTargetBytes(60, low, tier, 30, null, roomyHeapMb))
-        // 300 s would be 160 MiB; the low tier's film ceiling holds it at 96.
-        assertEquals((96 * mib).toInt(), SmartBuffer.exoTargetBytes(300, low, tier, 30, null, roomyHeapMb))
+        // 300 s would be 160 MiB; the low tier's film ceiling holds it at 128.
+        assertEquals((128 * mib).toInt(), SmartBuffer.exoTargetBytes(300, low, tier, 30, null, roomyHeapMb))
     }
 
     @Test
@@ -84,28 +104,37 @@ class SmartBufferTest {
     }
 
     @Test
+    fun `ample heap allows a bigger Exo buffer on capable TVs`() {
+        assertEquals(128 * mib, SmartBuffer.exoHeapCapBytes(512, low))
+        assertEquals(512 * mib / 3, SmartBuffer.exoHeapCapBytes(512, mid))
+        assertEquals(2048 * mib / 3, SmartBuffer.exoHeapCapBytes(2048, high))
+        assertEquals((2048 * mib / 3).toInt(),
+            SmartBuffer.exoTargetBytes(300, high, (72 * mib).toInt(), 120, 80_000_000, 2048))
+    }
+
+    @Test
     fun `ExoPlayer's film buffer stops at the heap cap, below the film ceiling`() {
-        // Mid tier: 48 MiB today, ceiling 256 MiB. A 192 MiB heap allows 48, so 300 s stays at 48;
+        // Mid tier: 48 MiB base, ceiling 512 MiB. A 192 MiB heap allows 48, so 300 s stays at 48;
         // a 384 MiB heap allows 96.
         val tier = (48 * mib).toInt()
         assertEquals(tier, SmartBuffer.exoTargetBytes(300, mid, tier, 60, null, heapClassMb = 192))
         assertEquals((96 * mib).toInt(), SmartBuffer.exoTargetBytes(300, mid, tier, 60, null, heapClassMb = 384))
-        // Low tier with a 192 MiB heap: 300 s would be 160 MiB, the ceiling 96, the heap 48.
+        // Low tier with a 192 MiB heap: 300 s would be 160 MiB, the ceiling 128, the heap 48.
         assertEquals((48 * mib).toInt(), SmartBuffer.exoTargetBytes(300, low, (16 * mib).toInt(), 30, null, heapClassMb = 192))
     }
 
     @Test
-    fun `a heap cap below the tier's value leaves the tier's value`() {
+    fun `a known heap cap also bounds an oversized base tier`() {
         val tier = (72 * mib).toInt()
-        assertEquals(tier, SmartBuffer.exoTargetBytes(300, high, tier, 120, 40_000_000, heapClassMb = 128))
+        assertEquals((32 * mib).toInt(), SmartBuffer.exoTargetBytes(300, high, tier, 120, 40_000_000, heapClassMb = 128))
         // Unknown heap class: no raise at all.
         assertEquals(tier, SmartBuffer.exoTargetBytes(300, high, tier, 120, null, heapClassMb = 0))
     }
 
     @Test
     fun `the heap cap leaves mpv's native ceilings alone`() {
-        assertEquals("256MiB", mpvFilm(mid, 300))
-        assertEquals("96MiB", mpvFilm(low, 300))
+        assertEquals("512MiB", mpvFilm(mid, 300))
+        assertEquals("128MiB", mpvFilm(low, 300))
     }
 
     @Test

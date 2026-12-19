@@ -3447,4 +3447,11 @@
     <string name="settings_theintrodb_root_description">Skip intro, recap and credits</string>
     <!-- Translators: Note under the TheIntroDB logo and in the Check TheIntroDB result. theintrodb.org is a web address: keep it. -->
     <string name="settings_theintrodb_contribute">TheIntroDB doesn’t have every film and series: its times are added by viewers. If one is missing, you can add it yourself — sign in at theintrodb.org and submit the times, and everyone watching it gets the skip button.</string>
+    <string name="film_player_internal">Built-in players</string>
+    <string name="film_player_system">Android default or chooser</string>
+    <string name="film_player_recovery">On playback error · %1$s</string>
+    <string name="film_player_section">%1$s · %2$s</string>
+    <string name="film_player_trust">Only choose a trusted app. Stream links can contain account details. Protected videos stay in OwnTV.</string>
+    <string name="film_parallel">Parallel movie loading</string>
+    <string name="film_parallel_description">Use up to two connections for compatible movies and episodes when the playlist allows it. Turn off if playback slows down or another TV shares your account. Changes apply on the next play.</string>
 </resources>

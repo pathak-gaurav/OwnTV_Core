@@ -140,6 +140,8 @@ data class PlaylistItem(
     val url: String,
     val meta: MediaMeta = MediaMeta(),
     val resolveUrl: (suspend () -> String)? = null,
+    val multipleConnections: Boolean = false,
+    val catalogEpisode: Boolean = false,
     /** Per-item HTTP headers (M3U `#EXTVLCOPT`/`#EXTHTTP`/`#KODIPROP`), stored `Key: Value` per line.
      *  Applied to whichever engine loads this item; null = the source's own UA/headers only. */
     val httpHeaders: String? = null,
@@ -911,7 +913,11 @@ class OwnTVPlayer(
      *  hiccups). VOD gets 2 — most failures are bad links, but a back-to-back load (e.g. auto-play to the
      *  next episode) can hit a transient hardware-decoder error (Realtek 0x80001000) that a quick direct
      *  retry clears, exactly like a manual Retry. */
-    private fun maxRetries(): Int = if (isLiveContent) MAX_AUTO_RETRIES else 2
+    private fun maxRetries(): Int = when {
+        isLiveContent -> MAX_AUTO_RETRIES
+        item.retriedFilmOpen -> 0
+        else -> 2
+    }
 
     /** Exponential backoff between silent retries: 1s, 2s, 4s for attempts 1..3 — gives the cold-boot
      *  decoder a bit more breathing room each time. */
@@ -2434,6 +2440,14 @@ class OwnTVPlayer(
         // Carry this item's request identity across the handoff — a stream that needs a custom
         // UA/Referer on mpv needs exactly the same on ExoPlayer.
         engine.userAgent = currentUserAgent
+        engine.directUrl = url
+        engine.memoryTrimmed = cacheTrimmed
+        engine.learnedIdentity = learnedBrowser
+        engine.forgetIdentity = {
+            providerKey()?.let { filmPrefs.edit().remove(it).apply() }
+            currentUserAgent = null
+            learnedBrowser = false
+        }
         engine.httpHeaders = currentHeaders
         engine.allowBrowserRetry = isRemoteFilm && reconnectUrlProvider == null
         engine.drmConfig = currentDrm
@@ -2473,7 +2487,7 @@ class OwnTVPlayer(
         val extSelect = item.pendingExoExternalSelect
         item.pendingExoExternalSelect = null
         engine.start(
-            url, pos, surface, sub?.lang, sub?.typeIndex ?: -1, fallback = item.exoVodFallback,
+            filmTransport(url), pos, surface, sub?.lang, sub?.typeIndex ?: -1, fallback = item.exoVodFallback,
             // Re-seed this session's external subs so they stay listed across the engine switch;
             // only when Exo owns playback as a VOD engine (the HUD shows Exo's track list then).
             sideloadSubs = if (item.exoVodFallback) sessionExternalSubs.toList() else emptyList(),
@@ -3174,7 +3188,11 @@ class OwnTVPlayer(
         programmeLengthMs: Long? = null,
         jellyfinSourceId: Long? = null,
         jellyfinOfflineUri: String? = null,
+        multipleConnections: Boolean = false,
+        catalogMovie: Boolean = false,
     ) {
+        externalSection = if (catalogMovie) tv.own.owntv.core.settings.SettingsRepository.ExternalPlayerSection.MOVIES else null
+        allowRanges = multipleConnections
         finishJellyfinPlayback()
         jellyfinAlternate = null
         if (!isLive && jellyfinSourceId != null && jellyfinOfflineUri == null) {
@@ -3417,6 +3435,8 @@ class OwnTVPlayer(
      *  with [PlaylistItem.resolveUrl] awaits the fresh URL off-main first, aborting if a newer
      *  load/stop supersedes it meanwhile (same generation guard as the live reconnect resolve). */
     private fun loadItem(item: PlaylistItem, startPositionMs: Long, startPaused: Boolean = false, onPrepared: () -> Unit = {}) {
+        externalSection = if (item.catalogEpisode) tv.own.owntv.core.settings.SettingsRepository.ExternalPlayerSection.SERIES else null
+        allowRanges = item.multipleConnections
         val queueGeneration = ++queueLoadGeneration
         _error.value = null
         finishJellyfinPlayback()
@@ -3623,6 +3643,7 @@ class OwnTVPlayer(
     ) {
         // Internal retries keep the current item's notice; a new item must never inherit it.
         if (resetRetries) {
+            closeFilmRelay()
             resetFilmStats()
             clearToast()
             trackLocalFile(meta)
@@ -3771,11 +3792,8 @@ class OwnTVPlayer(
         // Read the stable key first, then the legacy URL key that older builds wrote; a legacy
         // hit is rewritten under the stable key so it survives the next re-sync/Stalker resolve.
         //
-        // Only a pin the USER made with the HUD engine toggle may override the setting. Nothing the
-        // player learns by itself does: the setting means "start here every time", so a run of failures
-        // — which on a public playlist is usually dead links, not this TV — can never quietly retire the
-        // chosen engine. The cost is that a genuinely undecodable file pays its fallback on every open;
-        // the user's remedy is the toggle, which is one click and visible.
+        // Explicit pins and playlist choices outrank learned title preferences.
+        // An engine-only setting never consults automatic route history.
         val pinKey = meta.contentKey
         val pinnedToExo: Boolean? = when {
             pinKey != null && pinKey in vodPinnedMpv -> false
@@ -3791,8 +3809,24 @@ class OwnTVPlayer(
         // v44 — the playlist's own Movies & Series engine wins over the global one.
         val vodEngine = vodEngineOverride ?: vodEngine
         val learned = if (!isLive && !isArchive && vodEngine.allowsHandover && vodEngineOverride == null) {
-            pinKey?.let { learnedExo.get(it) }
+            pinKey?.let { learnedExo.get(it) ?: rememberedEngine(it) }
         } else null
+        if (resetRetries && isRemoteFilm && currentUserAgent == null && currentHeaders.isEmpty() && reconnectUrlProvider == null) {
+            val key = providerKey()
+            if (key != null && filmPrefs.getLong(key, 0) > System.currentTimeMillis()) {
+                currentUserAgent = HttpClient.FALLBACK_USER_AGENT
+                learnedBrowser = true
+            }
+            val path = url.substringBefore('?').lowercase()
+            if (allowRanges && parallelFilms.value && currentManifestType == null && !cacheTrimmed &&
+                (path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm")) &&
+                url.none { it.isISOControl() } && runCatching { java.net.URI(url).userInfo == null }.getOrDefault(false)
+            ) {
+                val ua = effectiveUserAgent(url)
+                val small = playerBudget?.lowSpec != false
+                filmRelay = runCatching { FilmRelay(streamingHttp.client, url, ua, small) }.getOrNull()
+            }
+        }
         val startOnExo = if (drmProtected) true else pinnedToExo ?: learned ?: !vodEngine.startsOnMpv
         // A pin that contradicts an "only" setting re-opens the handover for this one item: the user
         // named an engine for it *against* the global rule, so locking that item to the engine they
@@ -4273,7 +4307,7 @@ class OwnTVPlayer(
             val startMs = if (isLiveContent) 0L else load.pendingSeekMs
             setPropertyString("start", MpvLoadCommand.startOption(startMs))
             load.openedAtStart = startMs > 0 && getPropertyString("start").let { it != null && it != "none" }
-            loadfileWithStopClassification(url, "replacement loadfile")
+            loadfileWithStopClassification(filmTransport(url), "replacement loadfile")
             setPropertyBoolean("pause", false)
         }
         // mpv only fires the "pause" observer on a *change*; at startup pause is already false, so the
@@ -4312,6 +4346,61 @@ class OwnTVPlayer(
 
     // Keep the preview separate from actual progress. A held arrow should move the
     // thumb immediately without restarting the demuxer for every repeat event.
+    @Volatile private var filmRelay: FilmRelay? = null
+    private var allowRanges = false
+    private var externalSection: tv.own.owntv.core.settings.SettingsRepository.ExternalPlayerSection? = null
+    private val rangePreferences by lazy { context.getSharedPreferences("film_options", 0) }
+    val parallelFilms by lazy { MutableStateFlow(rangePreferences.getBoolean("parallel", true)) }
+    fun setParallelFilms(enabled: Boolean) {
+        rangePreferences.edit().putBoolean("parallel", enabled).apply()
+        parallelFilms.value = enabled
+        if (!enabled) filmRelay?.trim()
+    }
+    fun resetLearnedRoutes() {
+        learnedExo.evictAll()
+        filmPrefs.edit().clear().apply()
+    }
+    private var learnedBrowser = false
+    private fun filmTransport(url: String): String {
+        val relay = filmRelay ?: return url
+        return if (url == currentUrl && !relay.bypass && !item.retriedFilmOpen && !item.triedUaFallback &&
+            !item.triedExoVodFallback) relay.url else url
+    }
+
+    private fun closeFilmRelay() {
+        val relay = filmRelay
+        filmRelay = null
+        relay?.close()
+    }
+
+    private val filmPrefs by lazy { context.getSharedPreferences("film_routes", 0) }
+    private fun providerKey() = currentContentKey?.let { tv.own.owntv.core.player.sourceIdOfPinKey(it) }
+        ?.takeIf { it >= 0 }?.let { "ua_$it" }
+    private fun engineKey(key: String) = "engine_" + java.util.UUID.nameUUIDFromBytes(key.toByteArray())
+    private fun rememberedEngine(key: String): Boolean? {
+        val entry = filmPrefs.getLong(engineKey(key), 0)
+        return if (kotlin.math.abs(entry) > System.currentTimeMillis()) entry > 0 else null
+    }
+    private fun rememberFilmRoute() {
+        if (!isRemoteFilm) return
+        val now = System.currentTimeMillis()
+        val prefs = filmPrefs
+        val edit = prefs.edit()
+        if (itemEngine.allowsHandover && vodEngineOverride == null) currentContentKey?.let {
+            learnedExo.put(it, exoActive)
+            edit.putLong(engineKey(it), (now + 30L * 86400000) * (if (exoActive) 1 else -1))
+        }
+        val browserWorked = if (exoActive) exoEngine?.retryAsBrowser == true
+            else item.triedUaFallback && currentUserAgent == HttpClient.FALLBACK_USER_AGENT
+        if (browserWorked) {
+            providerKey()?.let { edit.putLong(it, now + 7L * 86400000) }
+        }
+        val routes = prefs.all
+        if (routes.size >= 96) routes.entries.sortedBy { kotlin.math.abs(it.value as Long) }
+            .take(8).forEach { edit.remove(it.key) }
+        edit.apply()
+    }
+
     private val learnedExo = android.util.LruCache<String, Boolean>(64)
     private var openedAt = 0L
     private var firstPictureMs: Long? = null
@@ -4328,6 +4417,7 @@ class OwnTVPlayer(
     val seekPreview = _preview.asStateFlow()
 
     private fun resetFilmStats() {
+        learnedBrowser = false
         openedAt = android.os.SystemClock.elapsedRealtime()
         firstPictureMs = null
         stalls = 0
@@ -4360,9 +4450,7 @@ class OwnTVPlayer(
         if (isLiveContent || currentMetaSnapshot().isAudioItem || !hasActiveStream) return
         if (firstPictureMs == null) {
             firstPictureMs = android.os.SystemClock.elapsedRealtime() - openedAt
-            if (isRemoteFilm && itemEngine.allowsHandover) {
-                currentContentKey?.let { learnedExo.put(it, exoActive) }
-            }
+            rememberFilmRoute()
         }
         if (seekAnchor?.let { kotlin.math.abs(it - position) < 2500 } == true) seekAnchor = null
         if (!nextPrepared && _duration.value - position in 1..60_000) {
@@ -4390,9 +4478,12 @@ class OwnTVPlayer(
     }
 
     private fun timingRow(): List<StreamInfoRow> {
-        val start = firstPictureMs ?: return emptyList()
+        val start = firstPictureMs ?: return filmRelay?.let {
+            listOf(StreamInfoRow(StreamInfoLabel.BUFFER, StreamInfoValue.Raw(it.stats)))
+        }.orEmpty()
         val waiting = if (stalledAt > 0) android.os.SystemClock.elapsedRealtime() - stalledAt else 0L
-        val text = context.getString(tv.own.owntv.core.R.string.film_start_stats, start, stalls, stalledMs + waiting)
+        val text = context.getString(tv.own.owntv.core.R.string.film_start_stats, start, stalls, stalledMs + waiting) +
+            (filmRelay?.stats?.let { " · $it" } ?: "")
         return listOf(StreamInfoRow(StreamInfoLabel.BUFFER, StreamInfoValue.Raw(text)))
     }
 
@@ -4441,7 +4532,10 @@ class OwnTVPlayer(
         scrubJob?.cancel()
         _scrubTarget.value = target
         scrubJob = scope.launch {
-            delay(160)
+            delay(70)
+            if (gen != loadGeneration) return@launch
+            filmRelay?.predict(target, duration)
+            delay(90)
             if (gen != loadGeneration) return@launch
             seekAnchor = target
             anchorUntil = android.os.SystemClock.elapsedRealtime() + 3500
@@ -4477,6 +4571,7 @@ class OwnTVPlayer(
     fun seekTo(positionMs: Long) {
         cancelScrub()
         if (isLiveContent) return
+        filmRelay?.predict(positionMs, _duration.value)
         if (exoActive) { exoEngine?.seekTo(positionMs); return }
         if (initialized) mpvAsync { command(MpvLoadCommand.seekTo(positionMs.coerceAtLeast(0))) }
     }
@@ -4747,6 +4842,19 @@ class OwnTVPlayer(
         get() = !isLiveContent && currentDrm == null && !playingJellyfinItem && !item.archiveThisItem &&
             currentUrl?.let { it.startsWith("https://", true) || it.startsWith("http://", true) } == true
 
+    fun recoverExternally(launcher: tv.own.owntv.core.player.ExternalPlayerLauncher, start: (android.content.Intent) -> Unit): Boolean {
+        if (!canOpenExternally || _error.value == null || item.attemptedExternal) return false
+        val key = currentContentKey.orEmpty()
+        val section = when (tv.own.owntv.core.player.mediaTypeOfPinKey(key)) {
+            "MOVIE" -> tv.own.owntv.core.settings.SettingsRepository.ExternalPlayerSection.MOVIES
+            "EPISODE" -> tv.own.owntv.core.settings.SettingsRepository.ExternalPlayerSection.SERIES
+            null -> externalSection ?: return false
+            else -> return false
+        }
+        item.attemptedExternal = true
+        return launcher.recover(section.name, currentUrl ?: return false, currentTitle, tunedUserAgent, tunedHttpHeaders, _position.value, start)
+    }
+
     fun openExternal(launcher: tv.own.owntv.core.player.ExternalPlayerLauncher, start: ((android.content.Intent) -> Unit)? = null): Boolean {
         if (!canOpenExternally) return false
         return launcher.choose(currentUrl ?: return false, currentTitle, currentSubtitle,
@@ -4802,6 +4910,7 @@ class OwnTVPlayer(
     }
 
     fun stop() {
+        closeFilmRelay()
         warmJob?.cancel()
         previews.evictAll()
         finishJellyfinPlayback()
@@ -5026,6 +5135,8 @@ class OwnTVPlayer(
      * Called through [PlaybackEngines.onTrimMemory], which decides which levels count.
      */
     fun onTrimMemory() {
+        filmRelay?.trim()
+        exoEngine?.memoryTrimmed = true
         warmJob?.cancel()
         previews.evictAll()
         if (!initialized) return
@@ -5048,7 +5159,6 @@ class OwnTVPlayer(
         val l = load
         if (l.filmCacheRefined || !l.fileLoaded || isLiveContent || cacheTrimmed) return
         val userSecs = playbackSettings.value?.vodBufferSecs ?: 0
-        if (userSecs <= 0 && playerBudget?.lowSpec != false) { l.filmCacheRefined = true; return }
         if (android.os.SystemClock.elapsedRealtime() - l.fileLoadedAt < SmartBuffer.REFINE_AFTER_SECS * 1000) return
         l.filmCacheRefined = true
         val budget = playerBudget ?: return
@@ -5058,7 +5168,7 @@ class OwnTVPlayer(
             val video = getPropertyString("video-bitrate")?.toLongOrNull()?.takeIf { it > 0 } ?: 0L
             val audio = getPropertyString("audio-bitrate")?.toLongOrNull()?.takeIf { it > 0 } ?: 0L
             val bitrate = (video + audio).takeIf { it > 0 }
-            val seconds = if (userSecs > 0) userSecs else minOf(20, FilmNetwork.bufferSecs(0, budget))
+            val seconds = if (userSecs > 0) userSecs else minOf(if (budget.lowSpec) 8 else 20, FilmNetwork.bufferSecs(0, budget))
             val bytes = SmartBuffer.mpvDemuxerMaxBytes(isLive = false, seconds, budget, bitrate, trimmed = false)
             setPropertyString("demuxer-max-bytes", bytes)
             android.util.Log.i(TAG, "film_buffer refined cache=$bytes bitrate=${bitrate ?: -1} buffer=${userSecs}s")
@@ -5102,6 +5212,7 @@ class OwnTVPlayer(
     }
 
     fun release() {
+        closeFilmRelay()
         // Before the scope dies: the stop report is queued in core and outlives the player.
         finishJellyfinPlayback()
         jellyfinSubtitleFiles.forEach { java.io.File(it).delete() }
@@ -5861,6 +5972,8 @@ class OwnTVPlayer(
         if (h <= 1080 || (hw != "no" && hw.isNotEmpty())) return
         android.util.Log.w(TAG, "Decode guard TRIPPED: ${h}px on software decoder")
         load.decodeGuardTripped = true
+        if (isRemoteFilm && canTryCopyRescue() && !item.forceCopyThisLoad &&
+            tryDecodeRescue("UHD hardware fallback")) return
         val res = resolutionLabel(h) ?: "${h}p"
         val msg: PlaybackFailure = if (hwDecoding) {
             PlaybackFailure.HardwareFallback(res)
@@ -6407,7 +6520,11 @@ class OwnTVPlayer(
                     if (gen == loadGeneration && load.expectingPlayback && !load.fileLoaded) {
                         // Reuse the existing retry budget. Never replace an explicit
                         // playlist identity or teach a live-channel rule from a movie.
-                        if (code == -17 && reconnectUrlProvider == null && currentHeaders.isEmpty() &&
+                        if (learnedBrowser) {
+                            providerKey()?.let { filmPrefs.edit().remove(it).apply() }
+                            currentUserAgent = null
+                            learnedBrowser = false
+                        } else if (code == -17 && reconnectUrlProvider == null && currentHeaders.isEmpty() &&
                             currentUserAgent.isNullOrBlank() && effectiveUserAgent(url) == HttpClient.DEFAULT_USER_AGENT
                         ) {
                             item.triedUaFallback = true
@@ -6761,6 +6878,7 @@ internal data class LoadState(
 )
 
 internal data class ItemState(
+    var attemptedExternal: Boolean = false,
     @field:Volatile var retriedFilmOpen: Boolean = false,
     /** Silent auto-retry budget for a load that fails to start (cold-boot decoder-busy, a provider 5xx,
      *  the surface-timing race). Counts up across retries with backoff, then the error UI takes over. */

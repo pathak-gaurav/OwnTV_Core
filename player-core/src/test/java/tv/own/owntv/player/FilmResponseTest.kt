@@ -45,4 +45,17 @@ class FilmResponseTest {
         assertEquals("Dolby Atmos", FilmFormat.audio("audio/eac3-joc"))
         assertEquals("Dolby Digital Plus", FilmFormat.audio("eac3"))
     }
+
+    @Test fun checksErrorDocumentsAndXml() {
+        val probe = FilmResponse(url)
+        for (body in listOf("<!DOCTYPE HTML><html>", "{\"error\":1}", "", "<?xml version='1.0'?><MPD>")) {
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .header("Content-Type", "video/mp4").body(body.toResponseBody()).build().use {
+                    probe.inspect(it)
+                    assertEquals(!body.contains("<MPD>"), probe.rejected)
+                    if (!probe.rejected) assertEquals(ManifestType.MPD, probe.manifest)
+                    assertEquals(body, it.body.string())
+                }
+        }
+    }
 }

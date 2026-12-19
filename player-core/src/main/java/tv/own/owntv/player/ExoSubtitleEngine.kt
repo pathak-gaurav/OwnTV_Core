@@ -342,7 +342,9 @@ class ExoSubtitleEngine(
             val firstOpen = reconnectsUsed == 0 && drmConfig == null &&
                 (url?.startsWith("https://", true) == true || url?.startsWith("http://", true) == true)
             val unrecognized = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
-            val retryOpen = firstOpen && !firstFrameSeen && unrecognized
+            val relayed = directUrl != null && directUrl != url
+            val retryOpen = firstOpen && !firstFrameSeen && (unrecognized || filmProbe?.rejected == true ||
+                relayed && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
             val next = if (!isArchiveItem && (retryOpen || (error.errorCode in NETWORK_DROP_CODES && (pos > 0L || firstOpen)))) {
                 FilmNetwork.nextReconnect(reconnectsUsed, reconnectAtMs, pos, filmReconnects)
             } else {
@@ -351,17 +353,24 @@ class ExoSubtitleEngine(
             if (p != null && url != null && next != null) {
                 reconnectsUsed = next
                 reconnectAtMs = pos
-                if (retryOpen) {
+                if (retryOpen || relayed) {
                     // Recreate the source so Media3 uses the new type or request headers.
                     val detected = filmProbe?.manifest
                     if (manifestType == null && detected != null) {
                         manifestType = detected
-                    } else if (allowBrowserRetry && httpHeaders.isEmpty() && userAgent.isNullOrBlank()) {
+                    } else if (learnedIdentity) {
+                        forgetIdentity?.invoke()
+                        learnedIdentity = false
+                        userAgent = null
+                        applyRequestHeaders()
+                    } else if (retryOpen && allowBrowserRetry && httpHeaders.isEmpty() && userAgent.isNullOrBlank()) {
                         retryAsBrowser = true
                         applyRequestHeaders()
                     }
                     android.util.Log.i(TAG, "Film retry: manifest=$manifestType browser=$retryAsBrowser")
-                    p.setMediaItem(buildMediaItem(url), pos.coerceAtLeast(0))
+                    val retryUrl = directUrl ?: url
+                    currentUrl = retryUrl
+                    p.setMediaItem(buildMediaItem(retryUrl), pos.coerceAtLeast(0))
                 }
                 p.prepare()
                 return
@@ -638,7 +647,12 @@ class ExoSubtitleEngine(
     @Volatile var manifestType: tv.own.owntv.core.player.ManifestType? = null
     var allowBrowserRetry = false
     @Volatile private var filmProbe: FilmResponse? = null
-    private var retryAsBrowser = false
+    var directUrl: String? = null
+    var retryAsBrowser = false
+        private set
+    @Volatile var memoryTrimmed = false
+    var learnedIdentity = false
+    var forgetIdentity: (() -> Unit)? = null
     private var httpFactory: OkHttpDataSource.Factory? = null
 
     private fun applyRequestHeaders() {
@@ -730,6 +744,7 @@ class ExoSubtitleEngine(
             if (probe != null && probe.matches(request) && response.isSuccessful) {
                 try {
                     probe.inspect(response)
+                    if (probe.rejected) throw java.io.IOException("Invalid movie response")
                 } catch (e: java.io.IOException) {
                     response.close()
                     throw e
@@ -762,6 +777,7 @@ class ExoSubtitleEngine(
             // ExoPlayer keeps its buffer ([SmartBuffer.exoHeapCapBytes]).
             .setTargetBufferBytes(builtTargetBytes)
             .build()
+        val heapLimit = minOf(budget.filmCeilingBytes, SmartBuffer.exoHeapCapBytes(heapClassMb))
         val trackSelector = DefaultTrackSelector(context).apply {
             // Settings → Sound & subtitles → Preferred audio / subtitle language. These reached mpv only
             // (alang/slang), so an image-subtitle handoff or an ExoPlayer-preferred VOD silently ignored
@@ -816,7 +832,15 @@ class ExoSubtitleEngine(
                 override fun getAllocator(playerId: PlayerId) = loadControl.getAllocator(playerId)
                 override fun getBackBufferDurationUs(playerId: PlayerId) = loadControl.getBackBufferDurationUs(playerId)
                 override fun retainBackBufferFromKeyframe(playerId: PlayerId) = loadControl.retainBackBufferFromKeyframe(playerId)
-                override fun shouldContinueLoading(parameters: LoadControl.Parameters) = loadControl.shouldContinueLoading(parameters)
+                override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
+                    if (loadControl.shouldContinueLoading(parameters)) return true
+                    // The allocator reached the normal byte limit before eight seconds
+                    // of a high-bitrate film fit. Never cross the heap or device ceiling.
+                    if (memoryTrimmed || filmBufferSecs != 0 || heapLimit <= builtTargetBytes ||
+                        parameters.bufferedDurationUs >= 8_000_000 || parameters.bufferedDurationUs < 0) return false
+                    val used = loadControl.getAllocator(parameters.playerId).totalBytesAllocated
+                    return used >= builtTargetBytes && used + 65536L <= heapLimit
+                }
                 override fun onTracksSelected(
                     parameters: LoadControl.Parameters,
                     groups: androidx.media3.exoplayer.source.TrackGroupArray,
@@ -1375,6 +1399,8 @@ class ExoSubtitleEngine(
         fallbackMode = false
         currentUrl = null
         filmProbe = null
+        directUrl = null
+        forgetIdentity = null
         externalSubs.clear()
         pendingExternalLabel = null
         subDelayMs = 0

@@ -14,18 +14,24 @@ internal class FilmResponse(url: String) {
     fun matches(request: Request): Boolean =
         request.method == "GET" && request.url == target && request.header("Range") == null
 
+    @Volatile var rejected = false
+        private set
+
     fun inspect(response: Response) {
         val type = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
-        manifest = when (type) {
-            "application/dash+xml" -> ManifestType.MPD
-            "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl" -> ManifestType.HLS
-            else -> {
-                val prefix = response.peekBody(32L).string().removePrefix("\uFEFF").trimStart()
-                when {
-                    prefix.startsWith("#EXTM3U") -> ManifestType.HLS
-                    prefix.startsWith("<MPD ") || prefix.startsWith("<MPD>") -> ManifestType.MPD
-                    else -> null
-                }
+        val prefix = response.peekBody(512L).bytes().toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart()
+        rejected = response.body.contentLength() == 0L || type == "text/html" ||
+            prefix.startsWith("<html", true) || prefix.startsWith("<!doctype html", true) ||
+            prefix.startsWith("{") || (response.code == 206 &&
+                response.header("Content-Range")?.startsWith("bytes 0-") != true)
+        manifest = when {
+            rejected -> null
+            prefix.startsWith("#EXTM3U") -> ManifestType.HLS
+            prefix.startsWith("<MPD") || prefix.startsWith("<?xml") && prefix.contains("<MPD") -> ManifestType.MPD
+            else -> when (type) {
+                "application/dash+xml" -> ManifestType.MPD
+                "application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl" -> ManifestType.HLS
+                else -> null
             }
         }
     }

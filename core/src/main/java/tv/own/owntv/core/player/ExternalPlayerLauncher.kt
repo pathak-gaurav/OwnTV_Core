@@ -31,6 +31,54 @@ import tv.own.owntv.core.i18n.LocaleStore
 // stopped is not read back (that needs an Activity result), and there is no prev/next queue.
 class ExternalPlayerLauncher(private val context: Context) {
 
+    private val preferences by lazy { context.getSharedPreferences("external_players", 0) }
+    fun preferred(section: String): String = preferences.getString(section, null).orEmpty()
+    fun setPreferred(section: String, value: String) = preferences.edit().putString(section, value).apply()
+    fun availablePlayers(): List<Pair<String, String>> {
+        val pm = context.packageManager
+        return listOf("https", "http").flatMap { scheme ->
+            val uri = "$scheme://example.com/video.mp4".toUri()
+            listOf("video/mp4", "video/*", null).flatMap { mime ->
+                val intent = Intent(Intent.ACTION_VIEW)
+                if (mime == null) intent.setData(uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                else intent.setDataAndType(uri, mime)
+                pm.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.filter { it.activityInfo.exported && it.activityInfo.packageName != context.packageName }
+            .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+            .distinctBy { it.first }.sortedBy { it.second.lowercase() }
+    }
+
+    private fun launchPackage(
+        pkg: String, url: String, title: String?, userAgent: String?, headers: String?, position: Long,
+        start: ((Intent) -> Unit)? = null,
+    ): Boolean {
+        val uri = url.toUri()
+        if (pkg.isBlank() || pkg == context.packageName || uri.scheme !in listOf("https", "http")) return false
+        for (mime in mimeCandidates(url) + listOf<String?>(null)) {
+            val intent = Intent(Intent.ACTION_VIEW).setPackage(pkg)
+            if (mime == null) intent.setData(uri).addCategory(Intent.CATEGORY_BROWSABLE)
+            else {
+                intent.setDataAndType(uri, mime)
+                applyHeaders(intent, url, userAgent, headers)
+                title?.let { intent.putExtra("title", it) }
+                if (position > 0) intent.putExtra("position", position.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                if (start != null) intent.putExtra("return_result", true)
+            }
+            if (intent.resolveActivity(context.packageManager) == null) continue
+            if (runCatching {
+                    if (start == null) context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    else start(intent)
+                }.isSuccess) return true
+        }
+        return false
+    }
+
+    fun recover(section: String, url: String, title: String?, ua: String?, headers: String?, position: Long, start: (Intent) -> Unit): Boolean {
+        val pref = preferred(section)
+        return pref.startsWith("fallback:") && launchPackage(pref.substringAfter(':'), url, title, ua, headers, position, start)
+    }
+
     // Open url externally. Returns true if an external app was actually launched.
     // [userAgent] is the source's UA; [httpHeaders] is the stored `Key: Value` per-line block from
     // ChannelEntity.httpHeaders (M3U `#EXTVLCOPT`/`#EXTHTTP`/`#KODIPROP`). Both are optional.
@@ -42,7 +90,11 @@ class ExternalPlayerLauncher(private val context: Context) {
         httpHeaders: String? = null,
         /** Where to start, in ms — the item's saved resume point; 0 plays from the beginning. */
         startPositionMs: Long = 0L,
-    ): Boolean = launch(url, title, subtitle, userAgent, httpHeaders, startPositionMs, audio = false)
+        section: String? = null,
+    ): Boolean {
+        if (section != null && launchPackage(preferred(section), url, title, userAgent, httpHeaders, startPositionMs)) return true
+        return launch(url, title, subtitle, userAgent, httpHeaders, startPositionMs, audio = false)
+    }
 
     fun choose(url: String, title: String?, subtitle: String?, userAgent: String?, httpHeaders: String?, position: Long, start: ((Intent) -> Unit)? = null) =
         launch(url, title, subtitle, userAgent, httpHeaders, position, audio = false, choose = true, start = start)

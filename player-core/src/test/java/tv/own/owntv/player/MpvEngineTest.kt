@@ -481,12 +481,36 @@ class MpvEngineTest {
         }
     }
 
-    @Test
-    fun filmMpvCanOnlySoftwareDecodeIn4kIsStoppedAndHandedToExoPlayer() {
+    private fun tryUhdCopy() {
         h.playFilm(F1)
+        val initial = h.player.surfaceResetToken.value
         h.opened(positionSecs = 0)
         h.core.property("height", 2160L)
-        // The decoder mpv ended up on is software: a TV cannot keep up with 4K that way.
+        h.core.property("hwdec-current", "no")
+        h.settle()
+        h.advance(OwnTVPlayer.RENDER_RECONFIG_MS + 150)
+        assertEquals("mediacodec-copy", h.core.props["hwdec"])
+        assertEquals(initial + 1, h.player.surfaceResetToken.value)
+        h.recreateSurface()
+        h.settle()
+        assertEquals(listOf(F1, F1), h.core.loads)
+        h.opened(positionSecs = 0)
+        h.core.property("height", 2160L)
+    }
+
+    @Test
+    fun recoveredUhdCopyStaysOnHardware() {
+        tryUhdCopy()
+        h.core.property("hwdec-current", "mediacodec-copy")
+        h.settle()
+        assertEquals(0, h.core.stops)
+        assertFalse(h.core.surfaceDetached)
+        assertNull(h.player.error.value)
+    }
+
+    @Test
+    fun filmMpvCanOnlySoftwareDecodeIn4kIsStoppedAndHandedToExoPlayer() {
+        tryUhdCopy()
         h.core.property("hwdec-current", "no")
         h.settle()
         assertEquals("mpv let go of the film", 1, h.core.stops)

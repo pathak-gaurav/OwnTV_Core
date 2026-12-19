@@ -37,7 +37,7 @@ class FilmRelayTest {
                                 val lines = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
                                 val range = lines.firstOrNull { it.startsWith("Range:", true) }?.substringAfter("bytes=")
                                 val first = range?.substringBefore('-')?.toInt() ?: 0
-                                val last = minOf(range?.substringAfter('-')?.toIntOrNull() ?: data.lastIndex, data.lastIndex)
+                                val last = if (mode == "ignored") data.lastIndex else minOf(range?.substringAfter('-')?.toIntOrNull() ?: data.lastIndex, data.lastIndex)
                                 starts.add(first)
                                 val n = active.incrementAndGet()
                                 peak.updateAndGet { maxOf(it, n) }
@@ -65,7 +65,13 @@ class FilmRelayTest {
                                     val offset = if (mode == "bad") first + 1 else first
                                     output.write(("HTTP/1.1 $status\r\nContent-Range: bytes $offset-$last/${data.size}\r\n" +
                                         "ETag: $tag\r\nContent-Length: ${last - first + 1}\r\nConnection: close\r\n\r\n").toByteArray())
-                                    output.write(data, first, last - first + 1)
+                                    if (mode == "split" && first == 0) {
+                                        output.write(data, 0, 4096)
+                                        output.flush()
+                                        entered.countDown()
+                                        release.await(5, TimeUnit.SECONDS)
+                                        output.write(data, 4096, last - 4095)
+                                    } else output.write(data, first, last - first + 1)
                                 } finally { active.decrementAndGet() }
                             }
                         }
@@ -78,6 +84,24 @@ class FilmRelayTest {
 
     private fun get(relay: FilmRelay, range: String? = null) = client.newCall(Request.Builder()
         .url(relay.url).apply { if (range != null) header("Range", range) }.build()).execute()
+
+    @Test fun firstBytesReachTheDecoderBeforeTheRestOfTheBlock() {
+        Origin("split").use { source ->
+            FilmRelay(client, source.url, "test", true).use { relay ->
+                val read = java.util.concurrent.CompletableFuture.supplyAsync {
+                    get(relay).use { response ->
+                        val input = response.body.byteStream()
+                        assertEquals(data[0].toInt(), input.read())
+                        source.release.countDown()
+                        input.readBytes()
+                    }
+                }
+                assertTrue(source.entered.await(3, TimeUnit.SECONDS))
+                assertTrue("reader should not wait for the rest of the range", source.release.await(2, TimeUnit.SECONDS))
+                assertArrayEquals(data.copyOfRange(1, data.size), read.get(6, TimeUnit.SECONDS))
+            }
+        }
+    }
 
     @Test fun validatedParallelReadAndCachedSeek() {
         Origin("parallel").use { source ->
@@ -101,6 +125,7 @@ class FilmRelayTest {
                 FilmRelay(client, source.url, "test", true).use { relay ->
                     get(relay).use { assertArrayEquals(data, it.body.bytes()) }
                     assertTrue(relay.bypass)
+                    if (mode == "ignored") assertEquals(listOf(0), source.starts.toList())
                     if (mode == "weak") {
                         get(relay, "bytes=250000-250031").use {
                             assertArrayEquals(data.copyOfRange(250000, 250032), it.body.bytes())

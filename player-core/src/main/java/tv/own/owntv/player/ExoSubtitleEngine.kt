@@ -132,27 +132,30 @@ class ExoSubtitleEngine(
     private var hasVideoTrack = true
     // Audio Mode: the video track is deselected, so no frame can ever arrive — see [setVideoTrackDisabled].
     @Volatile private var audioOnly = false
-    private val noVideoWatchdog = NoFrameWatchdog {
+    private var readyForVideo = false
+    private var lastOpeningBytes = 0L
+    private var openingExtension = false
+
+    private fun onNoFrame() {
         if (!firstFrameSeen && hasVideoTrack && !audioOnly) {
-            android.util.Log.w(
-                TAG,
-                "no video frame after ${noVideoTimeoutMs()}ms — falling back " +
-                    "(decodedDrops=${currentDroppedFrames(player) - dropsBaseline} format=${player?.videoFormat?.sampleMimeType})",
-            )
-            // One software retry before giving up on this engine. "Audio plays, no frame ever renders"
-            // is precisely what a hardware decoder does when it accepts a format it can't actually
-            // handle — and a software decoder usually can.
-            //
-            // The panel is not remembered as one whose archives need software: only mpv reads that, and
-            // mpv opens an archive on its copy path, which never hands the decoder the surface. Measured on
-            // the TCL: this engine found no frame on an H.264 archive, and the note then put the next HEVC
-            // 720p50 archive on mpv into software, which plays the same programme in hardware. mpv's own
-            // archive rescue still records the panel when mpv itself shows no picture.
+            val p = player ?: return
+            // A slow open is not evidence of decoder failure. Give an advancing
+            // transfer a single extension without discarding the buffered data.
+            if (!FilmOpening.canJudgeDecoder(p.playbackState == Player.STATE_READY, isArchiveItem)) {
+                if (FilmOpening.shouldExtend(openingExtension, lastOpeningBytes, throughputTracker.passiveBytes)) {
+                    openingExtension = true
+                    noVideoWatchdog.arm(4000L)
+                    return
+                }
+                callbacks.onError(PlaybackFailure.ExoPlay(PlaybackException.getErrorCodeName(
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)))
+                return
+            }
             val url = currentUrl
             if (softwareRungAvailable() && url != null) {
                 android.util.Log.w(TAG, "software rescue: no frame on the hardware decoder, restarting in software decode")
                 onSoftwareRescue?.invoke(url, isArchiveItem)
-                return@NoFrameWatchdog
+                return
             }
             callbacks.onError(PlaybackFailure.AudioNoVideo)
         }
@@ -165,22 +168,23 @@ class ExoSubtitleEngine(
      * this is also what stops it looping). Above 1080p → refused, exactly as mpv's
      * `canTrySoftwareRescue` refuses it: software-decoding 4K on TV silicon is a slideshow, not a
      * rescue, and the time is better spent handing the item to the other engine — unless the user
-     * allowed software decoding above 1080p. An unknown height is allowed — by the time a decoder fails
-     * the format is normally known, and the no-frame watchdog still catches a bad guess.
+     * allowed software decoding above 1080p. Unknown dimensions alone are not
+     * evidence for a software retry on a remote film.
      */
-    private fun softwareRungAvailable(): Boolean {
-        if (softwarePreferred) return false
-        val height = player?.videoFormat?.height ?: 0
-        if (height > 1080 && !softwareAbove1080p) {
-            android.util.Log.i(TAG, "software rescue declined: ${height}p is above the software-decode ceiling")
-            return false
-        }
-        return true
+    private fun softwareRungAvailable(): Boolean = FilmOpening.canRetrySoftware(
+        softwarePreferred, player?.videoFormat?.height ?: 0, isArchiveItem, softwareAbove1080p,
+    )
+
+    private val noVideoWatchdog = NoFrameWatchdog(::onNoFrame)
+
+    private fun armOpeningDeadline() {
+        readyForVideo = false
+        openingExtension = false
+        lastOpeningBytes = throughputTracker.passiveBytes
+        noVideoWatchdog.disarm()
+        if (!audioOnly && !firstFrameSeen) noVideoWatchdog.arm(noVideoTimeoutMs())
     }
 
-    /** How long to wait for the first frame. A catch-up archive gets far longer: it decodes in SOFTWARE
-     *  and starts mid-GOP, so the decoder must chew through inter-frames until the next keyframe before
-     *  it can render anything — on a low-spec box that can comfortably exceed the normal 8 s budget. */
     private fun noVideoTimeoutMs(): Long =
         if (softwarePreferred) NO_VIDEO_TIMEOUT_SOFTWARE_MS else NO_VIDEO_TIMEOUT_MS
     // Maps the audio-track id the HUD selects (== its ordinal in the list we publish) → the ExoPlayer
@@ -278,7 +282,13 @@ class ExoSubtitleEngine(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             callbacks.onBuffering(playbackState == Player.STATE_BUFFERING)
-            if (playbackState == Player.STATE_READY) emitPositionDuration()
+            if (playbackState == Player.STATE_READY) {
+                emitPositionDuration()
+                if (!readyForVideo && !firstFrameSeen && hasVideoTrack && !audioOnly && !isArchiveItem) {
+                    readyForVideo = true
+                    noVideoWatchdog.arm(if (softwarePreferred) 8000L else 4000L)
+                }
+            }
             if (playbackState == Player.STATE_ENDED) callbacks.onEnded()
         }
 
@@ -323,6 +333,7 @@ class ExoSubtitleEngine(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            noVideoWatchdog.disarm()
             android.util.Log.w(TAG, "ExoPlayer error: ${error.errorCodeName}", error)
             // A decode-class failure gets this engine's software rung before playback leaves it. The
             // old behaviour handed EVERY Exo error straight to mpv, so a file the software decoder
@@ -343,7 +354,14 @@ class ExoSubtitleEngine(
                 (url?.startsWith("https://", true) == true || url?.startsWith("http://", true) == true)
             val unrecognized = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
             val relayed = directUrl != null && directUrl != url
-            val retryOpen = firstOpen && !firstFrameSeen && (unrecognized || filmProbe?.rejected == true ||
+            val status = generateSequence<Throwable>(error) { it.cause }.take(10)
+                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+            if (status != null && LiveStreamQuirks.isSessionLimit(status)) {
+                (directUrl ?: url)?.let { LiveStreamQuirks.rememberSessionLimit(it) }
+            }
+            val retryIdentity = status == 400 && allowBrowserRetry && httpHeaders.isEmpty() &&
+                (userAgent.isNullOrBlank() || learnedIdentity)
+            val retryOpen = firstOpen && !firstFrameSeen && (retryIdentity || unrecognized || filmProbe?.rejected == true ||
                 relayed && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
             val next = if (!isArchiveItem && (retryOpen || (error.errorCode in NETWORK_DROP_CODES && (pos > 0L || firstOpen)))) {
                 FilmNetwork.nextReconnect(reconnectsUsed, reconnectAtMs, pos, filmReconnects)
@@ -372,6 +390,7 @@ class ExoSubtitleEngine(
                     currentUrl = retryUrl
                     p.setMediaItem(buildMediaItem(retryUrl), pos.coerceAtLeast(0))
                 }
+                armOpeningDeadline()
                 p.prepare()
                 return
             }
@@ -443,9 +462,7 @@ class ExoSubtitleEngine(
         itemStartPosMs = positionMs.coerceAtLeast(0)
         seekedThisItem = false
         audioWatchdog.reset()
-        noVideoWatchdog.disarm()
-        // Nothing to wait for while Audio Mode is on — the video track is deselected on purpose.
-        if (!audioOnly) noVideoWatchdog.arm(noVideoTimeoutMs())
+        armOpeningDeadline()
 
         // Applied per item, before prepare: the factory is created once but each load builds a fresh
         // data source from it, so a changed UA/header set takes effect without rebuilding the player.
@@ -647,6 +664,8 @@ class ExoSubtitleEngine(
     @Volatile var manifestType: tv.own.owntv.core.player.ManifestType? = null
     var allowBrowserRetry = false
     @Volatile private var filmProbe: FilmResponse? = null
+    val decoderDetail: String
+        get() = player?.videoFormat?.let { "${it.sampleMimeType} ${it.width}x${it.height}" }.orEmpty()
     var directUrl: String? = null
     var retryAsBrowser = false
         private set
@@ -768,7 +787,7 @@ class ExoSubtitleEngine(
         android.util.Log.i(TAG, "film_buffer max=${maxBufferMs}ms bytes=$builtTargetBytes bitrateHint=${lastFilmBitrateBps ?: -1} heapClassMb=$heapClassMb")
         val loadControl = DefaultLoadControl.Builder()
             // Start a film with a short lead, but keep the five-second refill after an underrun.
-            .setBufferDurationsMs(minBufferMs, maxBufferMs, 400, 5_000)
+            .setBufferDurationsMs(minBufferMs, maxBufferMs, 200, 5_000)
             // Durations alone are not a memory bound: at 120 s (the top RAM tier) a 4K stream can ask the
             // allocator for hundreds of MB before the duration target is met, and a TV app dies long
             // before that. Media3's own default is derived from the duration, so scale with the same
@@ -1481,3 +1500,13 @@ private class SdrHlsRouting(
     }
 }
 
+
+/** Keep the first-response deadline separate from the first-frame deadline. */
+internal object FilmOpening {
+    fun canJudgeDecoder(ready: Boolean, archive: Boolean) = ready || archive
+    fun shouldExtend(extended: Boolean, initialBytes: Long, currentBytes: Long) =
+        !extended && currentBytes > initialBytes
+
+    fun canRetrySoftware(software: Boolean, height: Int, archive: Boolean, allowUhd: Boolean): Boolean =
+        !software && (height > 0 || archive) && (height <= 1080 || allowUhd)
+}

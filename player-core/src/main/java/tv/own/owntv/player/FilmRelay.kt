@@ -20,6 +20,7 @@ internal class FilmRelay(
     private val origin: String,
     private val agent: String,
     private val small: Boolean,
+    private val directOnly: () -> Unit = {},
 ) : Closeable {
     init {
         require(origin.none { it.isISOControl() } && origin.substringBefore('?').substringAfterLast('.').lowercase() in
@@ -39,7 +40,7 @@ internal class FilmRelay(
     @Volatile private var size = -1L
     private val cache = LinkedHashMap<Long, ByteArray>()
     private var used = 0
-    private val limit = (if (small) 2 else 6) * 1024 * 1024
+    private val limit = (if (small) 2 else 8) * 1024 * 1024
     @Volatile private var chunk = if (small) 256 * 1024 else 512 * 1024
     @Volatile private var parallel = true
     @Volatile var bypass = false
@@ -132,10 +133,19 @@ internal class FilmRelay(
         }
         val output = peer.getOutputStream()
         var sent = false
+        var wholeStarted = false
+        var last = end
+        fun headers(total: Long) {
+            if (sent) return
+            last = minOf(end, total - 1)
+            val status = if (range == null) "200 OK" else "206 Partial Content\r\nContent-Range: bytes $start-$last/$total"
+            output.write(("HTTP/1.1 $status\r\nAccept-Ranges: bytes\r\nContent-Length: ${last - start + 1}\r\n" +
+                "Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n").toByteArray())
+            sent = true
+        }
         try {
             if (bypass) throw IOException()
             var cursor = start
-            var last = end
             var index: java.util.concurrent.Future<ByteArray>? = null
             while (cursor <= last) {
                 current(id)
@@ -153,12 +163,25 @@ internal class FilmRelay(
                 val ahead = if (sent && index == null && cached == null && parallel && second <= last) {
                     worker.submit<ByteArray> { fetch(id, second, width) }
                 } else null
+                val firstBlock = !sent
+                var forwarded = 0
                 val bytes = if (cached != null) {
                     hits.incrementAndGet()
                     cached.second.copyOfRange((cursor - cached.first).toInt(), cached.second.size)
                 } else try {
-                    fetch(id, cursor, width)
+                    val acceptFull = firstBlock && start == 0L && end == Long.MAX_VALUE
+                    val onWhole: (() -> Unit)? = if (acceptFull) ({ wholeStarted = true }) else null
+                    fetch(id, cursor, width, output = output, onWhole = onWhole) { block, offset, length, total ->
+                        current(id)
+                        headers(total)
+                        val n = minOf(length.toLong(), last - cursor - forwarded + 1).toInt()
+                        if (n > 0) {
+                            output.write(block, offset, n)
+                            forwarded += n
+                        }
+                    }
                 } catch (e: IOException) {
+                    if (forwarded > 0 || sent && firstBlock) throw e
                     if (ahead == null && index == null) throw e
                     synchronized(lock) {
                         current(id)
@@ -169,13 +192,10 @@ internal class FilmRelay(
                     }
                     fetch(id, cursor, width)
                 }
+                if (bytes.isEmpty()) return
                 current(id)
-                if (!sent) {
-                    last = minOf(end, size - 1)
-                    val status = if (range == null) "200 OK" else "206 Partial Content\r\nContent-Range: bytes $start-$last/$size"
-                    output.write(("HTTP/1.1 $status\r\nAccept-Ranges: bytes\r\nContent-Length: ${last - start + 1}\r\n" +
-                        "Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n").toByteArray())
-                    sent = true
+                if (firstBlock) {
+                    headers(size)
                     // Probe a likely end-of-file MP4 index while the player consumes the header.
                     if (parallel && cursor == 0L && path.endsWith(".mp4") && size > 2_097_152 &&
                         !String(bytes, Charsets.ISO_8859_1).contains("moov")) {
@@ -183,7 +203,7 @@ internal class FilmRelay(
                     }
                 }
                 val count = minOf(bytes.size.toLong(), last - cursor + 1).toInt()
-                output.write(bytes, 0, count)
+                if (forwarded < count) output.write(bytes, forwarded, count - forwarded)
                 cursor += count
                 if (ahead != null && !ahead.isCancelled && cursor == second) {
                     val next = try { ahead.get() } catch (_: Exception) {
@@ -198,7 +218,7 @@ internal class FilmRelay(
                 }
             }
         } catch (_: Exception) {
-            if (!sent && epoch.get() == id && !server.isClosed && !identityChanged) {
+            if (!sent && epoch.get() == id && !server.isClosed && !identityChanged && !wholeStarted) {
                 bypass = true
                 output.write("HTTP/1.1 302 Found\r\nLocation: $origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
             }
@@ -213,16 +233,23 @@ internal class FilmRelay(
         }
     }
 
-    private fun fetch(id: Long, pos: Long, width: Int, predictionId: Long? = null): ByteArray {
+    private fun fetch(
+        id: Long, pos: Long, width: Int, predictionId: Long? = null,
+        output: java.io.OutputStream? = null, onWhole: (() -> Unit)? = null,
+        forward: ((ByteArray, Int, Int, Long) -> Unit)? = null,
+    ): ByteArray {
         slots.acquire()
         try {
-            return download(id, pos, width, predictionId)
+            return download(id, pos, width, predictionId, output, onWhole, forward)
         } finally {
             slots.release()
         }
     }
 
-    private fun download(id: Long, pos: Long, width: Int, predictionId: Long?): ByteArray {
+    private fun download(
+        id: Long, pos: Long, width: Int, predictionId: Long?, output: java.io.OutputStream?,
+        onWhole: (() -> Unit)?, forward: ((ByteArray, Int, Int, Long) -> Unit)?,
+    ): ByteArray {
         val tag = synchronized(lock) { current(id); etag }
         val last = minOf(pos + width - 1, if (tag == null) Long.MAX_VALUE else size - 1)
         val req = Request.Builder().url(origin).header("User-Agent", agent).header("Accept-Encoding", "identity")
@@ -240,7 +267,29 @@ internal class FilmRelay(
         try {
             call.execute().use { response ->
                 responseCode = response.code
+                current(id)
+                if (LiveStreamQuirks.isSessionLimit(response.code)) {
+                    LiveStreamQuirks.rememberSessionLimit(origin)
+                    parallel = false
+                    directOnly()
+                }
+                // Some servers ignore Range. Reuse that connection instead of closing
+                // it and spending a second movie session on the exact same request.
+                if (tag == null && onWhole != null && response.code == 200 && output != null &&
+                    response.body.contentLength() > 0 && mediaHeader(response.peekBody(16).bytes())) {
+                    val length = response.body.contentLength()
+                    onWhole()
+                    directOnly()
+                    parallel = false
+                    output.write(("HTTP/1.1 200 OK\r\nContent-Length: $length\r\n" +
+                        "Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n").toByteArray())
+                    bypass = true
+                    response.body.byteStream().copyTo(output, 32768)
+                    return ByteArray(0)
+                }
                 val validator = response.header("ETag")
+                if (tag == null && (response.code != 206 || validator == null || validator.startsWith("W/") ||
+                        response.cacheControl.noStore)) directOnly()
                 val total = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: throw IOException()
                 val actual = minOf(last, total - 1)
                 val length = actual - pos + 1
@@ -258,8 +307,24 @@ internal class FilmRelay(
                     response.cacheControl.noStore || response.body.contentLength() != length ||
                     response.header("Content-Encoding")?.equals("identity", true) == false ||
                     response.header("Content-Type").orEmpty().startsWith("text/", true)) throw IOException()
-                val block = response.body.bytes()
-                if (block.size.toLong() != length || pos == 0L && !mediaHeader(block)) throw IOException()
+                // A validated demand read goes to the decoder as the bytes arrive.
+                // Publish it to the cache only after the entire block has arrived.
+                val block = ByteArray(length.toInt())
+                val input = response.body.byteStream()
+                var filled = 0
+                var emitted = 0
+                while (filled < block.size) {
+                    val n = input.read(block, filled, block.size - filled)
+                    if (n <= 0) throw IOException()
+                    filled += n
+                    if (pos == 0L && emitted == 0) {
+                        if (filled < 8) continue
+                        if (!mediaHeader(block)) throw IOException()
+                    }
+                    forward?.invoke(block, emitted, filled - emitted, total)
+                    emitted = filled
+                }
+                if (emitted != block.size) throw IOException()
                 val millis = ((System.nanoTime() - then) / 1_000_000).coerceAtLeast(1)
                 synchronized(lock) {
                     current(id)

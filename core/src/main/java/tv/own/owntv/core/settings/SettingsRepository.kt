@@ -1843,10 +1843,8 @@ class SettingsRepository(private val context: Context, private val localeStore: 
     /**
      * Which engine Movies & Series start on, and whether it may hand over to the other one.
      *
-     * Default is [EnginePreference.MPV_FIRST] — the opposite of Live TV's, deliberately: a film is one
-     * long open where breadth of codec support beats speed of opening, and mpv has the wider set
-     * (DTS/TrueHD audio, odd containers) plus the A/V-sync nudge. ExoPlayer-first is for devices and
-     * providers where mpv's path can't open files ExoPlayer plays fine.
+     * Hisense TVs default to Media3 for a faster first picture and MPV fallback.
+     * Both explicit choices and the legacy toggle take priority.
      *
      * The two "only" modes drop the automatic handover for anyone whose second engine never works —
      * see [liveEnginePreference] for the reasoning, which is identical. Two caveats specific to VOD:
@@ -1857,11 +1855,11 @@ class SettingsRepository(private val context: Context, private val localeStore: 
      *
      * Migrated in place from the older `vod_prefer_exo` switch, which is still read when the new key
      * has never been written: on → [EnginePreference.EXO_FIRST], off → [EnginePreference.MPV_FIRST].
-     * Nobody's playback changes on upgrade.
      */
     val vodEnginePreference: Flow<tv.own.owntv.core.player.EnginePreference> = prefsFlow { prefs ->
         prefs[Keys.VOD_ENGINE]?.let { runCatching { tv.own.owntv.core.player.EnginePreference.valueOf(it) }.getOrNull() }
-            ?: if (prefs[Keys.VOD_PREFER_EXO] == true) tv.own.owntv.core.player.EnginePreference.EXO_FIRST
+            ?: if (prefs[Keys.VOD_PREFER_EXO] ?: (android.os.Build.MANUFACTURER.equals("Hisense", true) ||
+                    android.os.Build.MODEL.orEmpty().startsWith("Hisense", true))) tv.own.owntv.core.player.EnginePreference.EXO_FIRST
             else tv.own.owntv.core.player.EnginePreference.MPV_FIRST
     }
 

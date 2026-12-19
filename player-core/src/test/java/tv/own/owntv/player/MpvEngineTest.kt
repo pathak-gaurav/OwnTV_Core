@@ -314,6 +314,30 @@ class MpvEngineTest {
     }
 
     @Test
+    fun filmOpenRetryUsesBrowserIdentityUnlessUserSpecifiedOne() {
+        h.playFilm(F1)
+        h.core.endFile(MpvEndFileReason.ERROR, -13)
+        h.settle()
+        h.advance(400)
+        assertEquals(tv.own.owntv.core.network.HttpClient.FALLBACK_USER_AGENT, h.core.props["user-agent"])
+        h.player.play(F2, userAgent = "CustomTV")
+        h.settle()
+        h.core.endFile(MpvEndFileReason.ERROR, -13)
+        h.settle()
+        h.advance(400)
+        assertEquals("CustomTV", h.core.props["user-agent"])
+    }
+
+    @Test
+    fun singleSessionHostNeverStartsTheRangeReader() {
+        val url = "http://one-session.test/movie/u/p/1.mp4"
+        LiveStreamQuirks.rememberSessionLimit(url)
+        h.player.play(url, multipleConnections = true)
+        h.settle()
+        assertEquals(listOf(url), h.core.loads)
+    }
+
+    @Test
     fun filmMpvCannotOpenGoesToExoPlayer() {
         h.playFilm(F1)
         val first = h.core

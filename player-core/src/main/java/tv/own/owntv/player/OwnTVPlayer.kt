@@ -1087,7 +1087,7 @@ class OwnTVPlayer(
     @Volatile private var liveBufferOverride: LiveBuffer.Override? = null
     private fun effectiveLiveBufferSecs(): Int? = liveBufferOverride?.secs ?: liveBufferSecs
     // The global "Movies & Series player" setting: which engine an item starts on and whether the other
-    // may rescue it. Default mpv-first — see SettingsRepository.vodEnginePreference.
+    // may rescue it. Initial value until settings are read — see SettingsRepository.vodEnginePreference.
     @Volatile private var vodEngine = tv.own.owntv.core.player.EnginePreference.MPV_FIRST
     /** The current load's playlist-level [vodEngine] override (v44); set by every [play]/[playEpisodes]. */
     @Volatile private var vodEngineOverride: tv.own.owntv.core.player.EnginePreference? = null
@@ -2474,7 +2474,7 @@ class OwnTVPlayer(
                 PlaybackErrorLog.event(
                     context, "exoplayer", isLiveContent,
                     reason = PlayerFailureReason.SOFTWARE_FALLBACK,
-                    detail = "hardware decoder produced no usable video on ExoPlayer",
+                    detail = "No decoded picture · ${engine.decoderDetail}",
                 )
                 restartExoOnFreshSurface(
                     url = url,
@@ -2567,6 +2567,7 @@ class OwnTVPlayer(
             android.util.Log.w(TAG, "VOD failed on mpv but audio codec unsafe for ExoPlayer — no fallback")
             return transcodeInsteadOfExo(mpvError)
         }
+        closeFilmRelay()
         item.triedExoVodFallback = true
         item.exoVodFallback = true
         mpvFailureBeforeFallback = mpvError
@@ -2645,6 +2646,9 @@ class OwnTVPlayer(
         // exist. Carrying Exo's software verdict over would skip the rung most likely to work.
         item.forceSoftwareThisLoad = false
         item.triedCopyRescue = false
+        // A relay can still be blocked on a provider read after the player closes
+        // its local socket. Cancel it before MPV opens the original film URL.
+        closeFilmRelay()
         deactivateExo()
         _buffering.value = true
         loadUrl(url, currentMetaSnapshot(), isLive = false, pos, resetRetries = false)
@@ -3818,13 +3822,17 @@ class OwnTVPlayer(
                 learnedBrowser = true
             }
             val path = url.substringBefore('?').lowercase()
-            if (allowRanges && parallelFilms.value && currentManifestType == null && !cacheTrimmed &&
+            val host = LiveStreamQuirks.hostKey(url)
+            if (allowRanges && !LiveStreamQuirks.isSingleSession(url) && directFilmHosts.get(host) != true &&
+                parallelFilms.value && currentManifestType == null && !cacheTrimmed &&
                 (path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm")) &&
                 url.none { it.isISOControl() } && runCatching { java.net.URI(url).userInfo == null }.getOrDefault(false)
             ) {
                 val ua = effectiveUserAgent(url)
                 val small = playerBudget?.lowSpec != false
-                filmRelay = runCatching { FilmRelay(streamingHttp.client, url, ua, small) }.getOrNull()
+                filmRelay = runCatching {
+                    FilmRelay(streamingHttp.client, url, ua, small) { directFilmHosts.put(host, true) }
+                }.getOrNull()
             }
         }
         val startOnExo = if (drmProtected) true else pinnedToExo ?: learned ?: !vodEngine.startsOnMpv
@@ -4346,6 +4354,7 @@ class OwnTVPlayer(
 
     // Keep the preview separate from actual progress. A held arrow should move the
     // thumb immediately without restarting the demuxer for every repeat event.
+    private val directFilmHosts = android.util.LruCache<String, Boolean>(32)
     @Volatile private var filmRelay: FilmRelay? = null
     private var allowRanges = false
     private var externalSection: tv.own.owntv.core.settings.SettingsRepository.ExternalPlayerSection? = null
@@ -4357,6 +4366,7 @@ class OwnTVPlayer(
         if (!enabled) filmRelay?.trim()
     }
     fun resetLearnedRoutes() {
+        directFilmHosts.evictAll()
         learnedExo.evictAll()
         filmPrefs.edit().clear().apply()
     }
@@ -6483,6 +6493,7 @@ class OwnTVPlayer(
         // no ExoPlayer hand-off can open it while the session is held — both only left a spinner
         // that never cleared. Say so at once; Retry tries again when the user has freed the session.
         if (!load.fileLoaded && load.expectingPlayback && !isLiveContent && isSessionLimitRefusal(load.lastMpvError)) {
+            currentUrl?.let { LiveStreamQuirks.rememberSessionLimit(it) }
             android.util.Log.w(TAG, "END_FILE before FILE_LOADED — account session in use, showing the error")
             load.expectingPlayback = false; _buffering.value = false
             _error.value = vodErrorMessage(
@@ -6509,10 +6520,14 @@ class OwnTVPlayer(
             // core, renewing portal links and letting the bytes decide the format.
             val openFailure = reason == MPVLib.MpvEndFileReason.ERROR && (code == -13 || code == -17)
             val url = currentUrl
+            val status = httpStatusOf(load.lastMpvError)
+            val newRequest = reconnectUrlProvider != null ||
+                (currentHeaders.isEmpty() && (currentUserAgent.isNullOrBlank() || learnedBrowser))
             if (openFailure && url != null && isRemoteFilm && !item.retriedFilmOpen &&
-                httpStatusOf(load.lastMpvError) == null && (playbackSettings.value?.vodReconnects ?: 1) > 0
+                (status == null || status == 400 && newRequest) && (playbackSettings.value?.vodReconnects ?: 1) > 0
             ) {
                 item.retriedFilmOpen = true
+                closeFilmRelay()
                 _buffering.value = true
                 errorCheckJob?.cancel()
                 errorCheckJob = scope.launch {
@@ -6524,7 +6539,7 @@ class OwnTVPlayer(
                             providerKey()?.let { filmPrefs.edit().remove(it).apply() }
                             currentUserAgent = null
                             learnedBrowser = false
-                        } else if (code == -17 && reconnectUrlProvider == null && currentHeaders.isEmpty() &&
+                        } else if (reconnectUrlProvider == null && currentHeaders.isEmpty() &&
                             currentUserAgent.isNullOrBlank() && effectiveUserAgent(url) == HttpClient.DEFAULT_USER_AGENT
                         ) {
                             item.triedUaFallback = true

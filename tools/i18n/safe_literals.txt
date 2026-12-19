@@ -3756,6 +3756,7 @@
 1	preference-key	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	HIST
 1	protocol	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	HOURS_24
 1	protocol	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	HOURS_48
+2	technical	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	Hisense
 1	technical	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	OFF
 1	log	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	OwnTV-Settings
 3	compiler	core/src/main/java/tv/own/owntv/core/settings/SettingsRepository.kt	UNCHECKED_CAST
@@ -6833,8 +6834,8 @@
 2	technical	player-core/src/main/java/tv/own/owntv/player/ExoAudioGate.kt	vorbis
 2	empty	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	\0
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	$path|$offsetMs
+1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	${it.sampleMimeType} ${it.width}x${it.height}
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	${when (hardware) { true -> "hardware"; false -> "software"; null -> "kind unknown" }}
-1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	(decodedDrops=${currentDroppedFrames(player) - dropsBaseline} format=${player?.videoFormat?.sampleMimeType})
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	, requested=${if (softwarePreferred) "software" else "hardware"})
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	AV1
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	ExoPlayer
@@ -6869,13 +6870,11 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	mpeg2
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	no audio track ExoPlayer can play ($formats) — handing the film back
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	no text track matches the picked subtitle (index=$pendingSubTypeIndex lang=$pendingSubLang) — leaving subtitles off
-1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	no video frame after ${noVideoTimeoutMs()}ms — falling back
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	no video track in this file — audio-only, no-video watchdog disarmed
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	off
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	passthrough audio: re-priming the output after the track change
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	rebuilding ExoPlayer for ${if (softwarePreferred) "software" else "hardware"} decode, ${if (wantStereo) "stereo" else "device"} audio
 3	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	software
-1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	software rescue declined: ${height}p is above the software-decode ceiling
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	software rescue: ${error.errorCodeName} on the hardware decoder, restarting in software decode
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	software rescue: no frame on the hardware decoder, restarting in software decode
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	ssa
@@ -6924,23 +6923,25 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	/${UUID.randomUUID()}.${origin.substringBefore('?').substringAfterLast('.').lowercase()}
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	127.0.0.1
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	200 OK
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	206 Partial Content Content-Range: bytes $start-$last/$size
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	206 Partial Content Content-Range: bytes $start-$last/$total
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Accept-Encoding
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Content-Encoding
 2	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Content-Range
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Content-Type
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Content-Type: application/octet-stream Connection: close
+2	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Content-Type: application/octet-stream Connection: close
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	ETag
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Film loopback
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Film range
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Film request
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	GET $path HTTP/1.
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	HTTP/1.1 $status Accept-Ranges: bytes Content-Length: ${last - start + 1}
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	HTTP/1.1 200 OK Content-Length: $length
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	HTTP/1.1 302 Found Location: $origin Content-Length: 0 Connection: close
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	If-Range
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Range
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	Range:
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	User-Agent
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	W/
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	bytes $pos-$actual/$total
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	bytes=
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRelay.kt	bytes=$pos-$last
@@ -7465,6 +7466,7 @@
 2	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	MPV
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	MediaBrowser Client=
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	Missing Jellyfin source
+1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	No decoded picture · ${engine.decoderDetail}
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	No playable data received before timeout
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	OFF
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	OMX.google
@@ -7620,7 +7622,6 @@
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hardReset thrash guard — $consecutiveHardResets consecutive resets, aborting
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hardReset: old mpv instance destroyed — core unblocked
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hardware can't decode ${load.currentVideoCodec} at ${load.currentWidthPx}x${load.currentHeightPx}
-1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hardware decoder produced no usable video on ExoPlayer
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hdmv_pgs_subtitle
 5	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	height
 3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hevc

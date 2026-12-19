@@ -6837,6 +6837,7 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	ExoPlayer
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	ExoPlayer error: ${error.errorCodeName}
 3	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	ExoSubtitleEngine
+1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	Film retry: manifest=$manifestType browser=$retryAsBrowser
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	H.264
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	HEVC
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	MPEG-2
@@ -6854,7 +6855,6 @@
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	codec=${f?.sampleMimeType} ch=${f?.channelCount} rate=${f?.sampleRate}
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	device
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	exo/vod: $reason
-1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	film connection dropped at ${pos}ms — reopening in place ($next/$filmReconnects)
 1	log	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	film_buffer max=${maxBufferMs}ms bytes=$builtTargetBytes bitrateHint=${lastFilmBitrateBps ?: -1} heapClassMb=$heapClassMb
 3	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	hardware
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	hevc
@@ -6914,19 +6914,18 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	mp4a
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	true-hd
 1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	truehd
-2	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	\0
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	.mkv
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	.mp4
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	.webm
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	Cache-Control
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	Content-Range
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	Range
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	User-Agent
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	bytes 0-65535/
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	bytes=0-65535
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	http://
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	https://
-1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	no-store
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	#EXTM3U
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	<MPD
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	<MPD>
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	Content-Type
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	GET
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	Range
+1	mime	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	application/dash+xml
+1	mime	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	application/vnd.apple.mpegurl
+1	mime	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	application/x-mpegurl
+1	mime	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	audio/mpegurl
+1	mime	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	audio/x-mpegurl
+1	protocol	player-core/src/main/java/tv/own/owntv/player/FilmResponse.kt	﻿
 1	log	player-core/src/main/java/tv/own/owntv/player/HeroPreviewEngine.kt	Hero preview error: ${error.errorCodeName}
 1	log	player-core/src/main/java/tv/own/owntv/player/HeroPreviewEngine.kt	Hero preview play failed for ${HttpClient.redactUrl(url)}
 1	log	player-core/src/main/java/tv/own/owntv/player/HeroPreviewEngine.kt	Hero preview produced no frame in ${NO_FRAME_TIMEOUT_MS}ms — falling back to the poster
@@ -7569,9 +7568,11 @@
 5	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	height
 3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hevc
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hlg
+1	protocol	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http-header-fields
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http-proxy
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http://
+1	protocol	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	https
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	https://
 1	regex	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	http|error|fail|refus|timed out|unrecogn|cannot|no such|invalid|denied|forbidden|not found|
 3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	hwdec

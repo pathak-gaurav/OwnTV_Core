@@ -140,7 +140,6 @@ data class PlaylistItem(
     val url: String,
     val meta: MediaMeta = MediaMeta(),
     val resolveUrl: (suspend () -> String)? = null,
-    val canPrepareRange: Boolean = false,
     /** Per-item HTTP headers (M3U `#EXTVLCOPT`/`#EXTHTTP`/`#KODIPROP`), stored `Key: Value` per line.
      *  Applied to whichever engine loads this item; null = the source's own UA/headers only. */
     val httpHeaders: String? = null,
@@ -2436,7 +2435,7 @@ class OwnTVPlayer(
         // UA/Referer on mpv needs exactly the same on ExoPlayer.
         engine.userAgent = currentUserAgent
         engine.httpHeaders = currentHeaders
-        engine.ranges = filmRanges
+        engine.allowBrowserRetry = isRemoteFilm && reconnectUrlProvider == null
         engine.drmConfig = currentDrm
         engine.manifestType = currentManifestType
         val restartGen = loadGeneration
@@ -4370,10 +4369,7 @@ class OwnTVPlayer(
             nextPrepared = true
             playlist.getOrNull(playlistIndex + 1)?.takeIf { it.resolveUrl == null && it.drmConfig == null }
                 ?.let { next ->
-                    if (exoActive && next.canPrepareRange && next.httpHeaders.isNullOrBlank() &&
-                        _bufferedMs.value - position > 10_000 && !cacheTrimmed) {
-                        warmJob = scope.launch(Dispatchers.IO) { runCatching { filmRanges.warm(warmClient, next.url) } }
-                    } else warmFilm(next.url, allowRange = false)
+                    warmFilm(next.url)
                 }
         }
         if (currentDrm != null || cacheTrimmed || sampling || !_isPlaying.value || position < 1000 ||
@@ -4400,22 +4396,18 @@ class OwnTVPlayer(
         return listOf(StreamInfoRow(StreamInfoLabel.BUFFER, StreamInfoValue.Raw(text)))
     }
 
-    private val filmRanges = FilmRanges()
     private var warmJob: Job? = null
-    private val warmClient by lazy {
-        streamingHttp.client.newBuilder().callTimeout(2, java.util.concurrent.TimeUnit.SECONDS).build()
-    }
 
-    fun warmFilm(url: String, allowRange: Boolean, preferExo: Boolean? = null) {
+    // Resolve only the host. A speculative GET can consume a one-use URL or
+    // compete with the real stream even after its coroutine has been cancelled.
+    fun warmFilm(url: String) {
         warmJob?.cancel()
         warmJob = scope.launch(Dispatchers.IO) {
             delay(650)
             runCatching {
-                val host = java.net.URI(url).host ?: return@launch
-                if (allowRange && (preferExo ?: !vodEngine.startsOnMpv) && !hasActiveStream) {
-                    filmRanges.warm(warmClient, url)
-                } else {
-                    streamingHttp.client.dns.lookup(host)
+                val uri = java.net.URI(url)
+                if (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) {
+                    uri.host?.let { streamingHttp.client.dns.lookup(it) }
                 }
             }
         }
@@ -4811,7 +4803,6 @@ class OwnTVPlayer(
 
     fun stop() {
         warmJob?.cancel()
-        filmRanges.clear()
         previews.evictAll()
         finishJellyfinPlayback()
         jellyfinAlternate = null
@@ -5035,7 +5026,7 @@ class OwnTVPlayer(
      * Called through [PlaybackEngines.onTrimMemory], which decides which levels count.
      */
     fun onTrimMemory() {
-        filmRanges.clear()
+        warmJob?.cancel()
         previews.evictAll()
         if (!initialized) return
         cacheTrimmed = true
@@ -6414,6 +6405,14 @@ class OwnTVPlayer(
                 errorCheckJob = scope.launch {
                     delay(250)
                     if (gen == loadGeneration && load.expectingPlayback && !load.fileLoaded) {
+                        // Reuse the existing retry budget. Never replace an explicit
+                        // playlist identity or teach a live-channel rule from a movie.
+                        if (code == -17 && reconnectUrlProvider == null && currentHeaders.isEmpty() &&
+                            currentUserAgent.isNullOrBlank() && effectiveUserAgent(url) == HttpClient.DEFAULT_USER_AGENT
+                        ) {
+                            item.triedUaFallback = true
+                            currentUserAgent = HttpClient.FALLBACK_USER_AGENT
+                        }
                         reload(url, isLive = false, resetRetries = false)
                     }
                 }

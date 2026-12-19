@@ -328,8 +328,6 @@ class ExoSubtitleEngine(
             // old behaviour handed EVERY Exo error straight to mpv, so a file the software decoder
             // could play was thrown at the other engine to discover that — the ladder is now
             // Exo hardware → Exo software → mpv hardware → mpv copy → mpv software.
-            // Network / source / DRM errors are NOT retried here: a different decoder cannot fix them,
-            // and mpv (with its own retry ladder and different HTTP stack) is the better next step.
             val url = currentUrl
             // A film whose connection dropped after it had started is reopened where it stopped,
             // on this engine, within Settings → Reconnect attempts: the same budget and the same
@@ -345,7 +343,6 @@ class ExoSubtitleEngine(
                 (url?.startsWith("https://", true) == true || url?.startsWith("http://", true) == true)
             val unrecognized = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
             val retryOpen = firstOpen && !firstFrameSeen && unrecognized
-            if (retryOpen) ranges.clear()
             val next = if (!isArchiveItem && (retryOpen || (error.errorCode in NETWORK_DROP_CODES && (pos > 0L || firstOpen)))) {
                 FilmNetwork.nextReconnect(reconnectsUsed, reconnectAtMs, pos, filmReconnects)
             } else {
@@ -354,7 +351,18 @@ class ExoSubtitleEngine(
             if (p != null && url != null && next != null) {
                 reconnectsUsed = next
                 reconnectAtMs = pos
-                android.util.Log.w(TAG, "film connection dropped at ${pos}ms — reopening in place ($next/$filmReconnects)")
+                if (retryOpen) {
+                    // Recreate the source so Media3 uses the new type or request headers.
+                    val detected = filmProbe?.manifest
+                    if (manifestType == null && detected != null) {
+                        manifestType = detected
+                    } else if (allowBrowserRetry && httpHeaders.isEmpty() && userAgent.isNullOrBlank()) {
+                        retryAsBrowser = true
+                        applyRequestHeaders()
+                    }
+                    android.util.Log.i(TAG, "Film retry: manifest=$manifestType browser=$retryAsBrowser")
+                    p.setMediaItem(buildMediaItem(url), pos.coerceAtLeast(0))
+                }
                 p.prepare()
                 return
             }
@@ -432,6 +440,8 @@ class ExoSubtitleEngine(
 
         // Applied per item, before prepare: the factory is created once but each load builds a fresh
         // data source from it, so a changed UA/header set takes effect without rebuilding the player.
+        retryAsBrowser = false
+        filmProbe = if (!isArchive && drmConfig == null && manifestType == null) FilmResponse(url) else null
         applyRequestHeaders()
 
         currentUrl = url
@@ -626,13 +636,16 @@ class ExoSubtitleEngine(
      *  which is what every item did before. A protected film published at an extensionless DASH URL
      *  needs this for exactly the reason a live channel does. */
     @Volatile var manifestType: tv.own.owntv.core.player.ManifestType? = null
-    internal var ranges = FilmRanges()
+    var allowBrowserRetry = false
+    @Volatile private var filmProbe: FilmResponse? = null
+    private var retryAsBrowser = false
     private var httpFactory: OkHttpDataSource.Factory? = null
 
     private fun applyRequestHeaders() {
         val factory = httpFactory ?: return
         val perChannelUa = StreamHeaders.userAgentOf(httpHeaders)
-        factory.setUserAgent(perChannelUa ?: userAgent?.takeIf { it.isNotBlank() } ?: HttpClient.DEFAULT_USER_AGENT)
+        val defaultUa = if (retryAsBrowser) HttpClient.FALLBACK_USER_AGENT else HttpClient.DEFAULT_USER_AGENT
+        factory.setUserAgent(perChannelUa ?: userAgent?.takeIf { it.isNotBlank() } ?: defaultUa)
         // Always set — an empty map clears the previous item's headers rather than leaking them.
         factory.setDefaultRequestProperties(httpHeaders.filterKeys { !it.equals("User-Agent", ignoreCase = true) })
     }
@@ -710,17 +723,26 @@ class ExoSubtitleEngine(
                 .readTimeout(secs.toLong(), java.util.concurrent.TimeUnit.SECONDS)
                 .build()
         } ?: streamingHttp.client
-        val http = OkHttpDataSource.Factory(client)
+        val filmClient = client.newBuilder().addInterceptor { chain ->
+            val probe = filmProbe
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (probe != null && probe.matches(request) && response.isSuccessful) {
+                try {
+                    probe.inspect(response)
+                } catch (e: java.io.IOException) {
+                    response.close()
+                    throw e
+                }
+            }
+            response
+        }.build()
+        val http = OkHttpDataSource.Factory(filmClient)
             .setUserAgent(HttpClient.DEFAULT_USER_AGENT)
             .setTransferListener(throughputTracker)
         httpFactory = http
         applyRequestHeaders()
-        val origin = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
-        val dataSource = androidx.media3.datasource.DataSource.Factory {
-            ranges.wrap(origin.createDataSource()) {
-                drmConfig == null && !isArchiveItem && httpHeaders.isEmpty() && userAgent.isNullOrBlank()
-            }
-        }
+        val dataSource = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
         // Match mpv's buffering depth so stability doesn't drop after the handoff (Dev refinement #3).
         // The film buffer the user chose, or the tier's. The byte target below follows the same
         // choice (see [filmTargetBytes]): on Auto it is the tier's, exactly as before; a chosen buffer
@@ -1352,6 +1374,7 @@ class ExoSubtitleEngine(
         audioSelections = emptyList()
         fallbackMode = false
         currentUrl = null
+        filmProbe = null
         externalSubs.clear()
         pendingExternalLabel = null
         subDelayMs = 0

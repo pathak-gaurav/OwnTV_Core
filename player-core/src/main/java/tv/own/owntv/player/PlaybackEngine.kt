@@ -121,6 +121,7 @@ interface PlaybackEngine {
 
     // VOD-only — sensible no-op / empty defaults for a live engine.
     val position: StateFlow<Long> get() = ZERO_LONG
+    val seekPreview: StateFlow<android.graphics.Bitmap?> get() = NO_PREVIEW
     val scrubTarget: StateFlow<Long?> get() = NO_SCRUB
     val duration: StateFlow<Long> get() = ZERO_LONG
     /** How far ahead of [position] the engine has data, for the scrub bar's buffer ghost. 0 = unknown,
@@ -160,6 +161,7 @@ interface PlaybackEngine {
     fun cancelAutoNext() {}
 
     companion object {
+        private val NO_PREVIEW: StateFlow<android.graphics.Bitmap?> = MutableStateFlow(null)
         private val NO_SCRUB: StateFlow<Long?> = MutableStateFlow(null)
         private val ZERO_INT: StateFlow<Int> = MutableStateFlow(0)
         private val ZERO_LONG: StateFlow<Long> = MutableStateFlow(0L)
@@ -198,6 +200,7 @@ class MpvPlaybackEngine(private val p: OwnTVPlayer) : PlaybackEngine {
     override fun enterAudioOnly() = p.enterAudioOnly()
     override fun exitAudioOnly() = p.exitAudioOnly()
     override val position get() = p.position
+    override val seekPreview get() = p.seekPreview
     override val scrubTarget get() = p.scrubTarget
     override val duration get() = p.duration
     override val bufferedMs get() = p.bufferedMs

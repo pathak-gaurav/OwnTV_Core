@@ -37,7 +37,7 @@ class UpdateManager(
     private val client: OkHttpClient,
     private val settings: tv.own.owntv.core.settings.SettingsRepository,
 ) {
-    data class UpdateInfo(val version: String, val notes: String, val apkUrl: String)
+    data class UpdateInfo(val version: String, val notes: String, val apkUrl: String, val digest: String = "")
 
     sealed interface Failure {
         data class CheckHttp(val code: Int) : Failure
@@ -115,20 +115,18 @@ class UpdateManager(
                     val assets = o.optJSONArray("assets") ?: throw InvalidReleaseResponseException()
                     // Releases carry one APK per ABI flavor (arm = generic, x86_64 suffixed). Never
                     // silently install an APK for the wrong ABI.
-                    val wantX86 = android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86_64"
-                    val apkUrl = (0 until assets.length())
-                        .asSequence()
-                        .mapNotNull { assets.optJSONObject(it) }
-                        .mapNotNull { asset ->
-                            val name = asset.optString("name")
-                            val url = asset.optString("browser_download_url")
-                            if (!name.endsWith(".apk") || url.isBlank()) return@mapNotNull null
-                            val isX86 = name.contains("x86_64", ignoreCase = true)
-                            if (isX86 == wantX86) url else null
-                        }
-                        .firstOrNull()
+                    val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull()
+                    val files = (0 until assets.length()).mapNotNull { assets.optJSONObject(it) }
+                        .filter { it.optString("browser_download_url").isNotBlank() }
+                    val selected = files.firstOrNull { it.optString("name") == "OwnTV-Stability.$abi.apk" }
+                        ?: files.firstOrNull { it.optString("name") == "OwnTV-Stability.apk" &&
+                            (abi == "arm64-v8a" || abi == "armeabi-v7a") }
                         ?: throw NoCompatibleApkException()
-                    val info = UpdateInfo(version, notes, apkUrl)
+                    val apkUrl = selected.getString("browser_download_url")
+                    if (!apkUrl.startsWith("https://github.com/${CoreBuildInfo.releaseRepo}/releases/download/")) {
+                        throw InvalidReleaseResponseException()
+                    }
+                    val info = UpdateInfo(version, notes, apkUrl, selected.optString("digest").removePrefix("sha256:"))
                     settings.recordUpdateCheck(System.currentTimeMillis())
                     if (isNewer(version, currentVersion)) _state.value = State.Available(info)
                     else _state.value = State.UpToDate
@@ -166,6 +164,7 @@ class UpdateManager(
         scope.launch {
             runCatching {
                 val dir = File(context.filesDir, "updates").apply { mkdirs() }
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
                 val out = File(dir, "owntv-update.apk")
                 out.delete() // never build on top of a previous half-download
                 val request = Request.Builder().url(info.apkUrl).header("User-Agent", "OwnTV").build()
@@ -185,6 +184,7 @@ class UpdateManager(
                                 while (true) {
                                     val n = input.read(buf)
                                     if (n < 0) break
+                                    digest.update(buf, 0, n)
                                     output.write(buf, 0, n)
                                     copied += n
                                     if (total > 0) _state.value = State.Downloading((copied * 100 / total).toInt())
@@ -196,7 +196,9 @@ class UpdateManager(
                             throw DamagedDownloadException("truncated: got $copied of $total bytes")
                         }
                     }
-                    verifyApk(out)
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actual.equals(info.digest, ignoreCase = true)) throw DamagedDownloadException("APK digest mismatch")
+                    verifyApk(out, info.version)
                     install(out)
                 } catch (e: Throwable) {
                     out.delete() // a bad file must not linger and be retried as-is
@@ -216,9 +218,16 @@ class UpdateManager(
      * APK is otherwise only rejected by the installer itself, which reports nothing to us and shows
      * the user a bare "App not installed" — the failure this whole guard exists to explain.
      */
-    private fun verifyApk(apk: File) {
-        val info = context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+    @Suppress("DEPRECATION")
+    private fun verifyApk(apk: File, version: String) {
+        val pm = context.packageManager
+        val flags = android.content.pm.PackageManager.GET_SIGNATURES
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val info = pm.getPackageArchiveInfo(apk.absolutePath, flags)
             ?: throw DamagedDownloadException("unparseable APK (${apk.length()} bytes)")
+        if (info.signatures.isNullOrEmpty() || info.signatures?.toSet() != installed.signatures?.toSet() ||
+            info.versionCode <= installed.versionCode || info.versionName != version
+        ) throw DamagedDownloadException("APK signer or version mismatch")
         if (info.packageName != context.packageName) {
             throw DamagedDownloadException("wrong package ${info.packageName}")
         }
@@ -240,14 +249,19 @@ class UpdateManager(
         } catch (e: IOException) {
             throw InstallException(e)
         }
-        installer.openSession(sessionId).use { session ->
-            session.openWrite(SESSION_ENTRY, 0, apk.length()).use { output ->
-                apk.inputStream().use { it.copyTo(output) }
-                session.fsync(output)
+        try {
+            installer.openSession(sessionId).use { session ->
+                session.openWrite(SESSION_ENTRY, 0, apk.length()).use { output ->
+                    apk.inputStream().use { it.copyTo(output) }
+                    session.fsync(output)
+                }
+                val intent = Intent(INSTALL_STATUS_ACTION).setPackage(context.packageName)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                session.commit(PendingIntent.getBroadcast(context, 0, intent, flags).intentSender)
             }
-            val intent = Intent(INSTALL_STATUS_ACTION).setPackage(context.packageName)
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-            session.commit(PendingIntent.getBroadcast(context, 0, intent, flags).intentSender)
+        } catch (failure: Exception) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw failure
         }
         apk.delete() // the session owns its own copy now
     }

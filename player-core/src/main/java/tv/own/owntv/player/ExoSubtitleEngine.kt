@@ -18,6 +18,8 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.PlayerId
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import kotlinx.coroutines.launch
@@ -257,6 +259,15 @@ class ExoSubtitleEngine(
     /** Declared bitrate in Mbps for the top-bar chip, or null when the provider didn't set one (raw
      *  MPEG-TS). Declared-only by design: measuring live throughput on every playback drags 4K, so the
      *  debug overlay is the sole place a measured value is shown (and only while it's open). */
+    fun formatChips(): List<String> {
+        val video = player?.videoFormat
+        val audio = player?.audioFormat
+        return listOfNotNull(
+            FilmFormat.video(video?.sampleMimeType.orEmpty() + video?.codecs.orEmpty()),
+            FilmFormat.audio(audio?.sampleMimeType.orEmpty() + audio?.codecs.orEmpty()),
+        )
+    }
+
     fun currentBitrateMbps(): Double? =
         player?.videoFormat?.bitrate?.takeIf { it > 0 }?.let { it / 1_000_000.0 }
 
@@ -332,7 +343,10 @@ class ExoSubtitleEngine(
             // from the same budget, including on TVs with Exo as the only engine.
             val firstOpen = reconnectsUsed == 0 && drmConfig == null &&
                 (url?.startsWith("https://", true) == true || url?.startsWith("http://", true) == true)
-            val next = if (error.errorCode in NETWORK_DROP_CODES && !isArchiveItem && (pos > 0L || firstOpen)) {
+            val unrecognized = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+            val retryOpen = firstOpen && !firstFrameSeen && unrecognized
+            if (retryOpen) ranges.clear()
+            val next = if (!isArchiveItem && (retryOpen || (error.errorCode in NETWORK_DROP_CODES && (pos > 0L || firstOpen)))) {
                 FilmNetwork.nextReconnect(reconnectsUsed, reconnectAtMs, pos, filmReconnects)
             } else {
                 null
@@ -612,6 +626,7 @@ class ExoSubtitleEngine(
      *  which is what every item did before. A protected film published at an extensionless DASH URL
      *  needs this for exactly the reason a live channel does. */
     @Volatile var manifestType: tv.own.owntv.core.player.ManifestType? = null
+    internal var ranges = FilmRanges()
     private var httpFactory: OkHttpDataSource.Factory? = null
 
     private fun applyRequestHeaders() {
@@ -700,7 +715,12 @@ class ExoSubtitleEngine(
             .setTransferListener(throughputTracker)
         httpFactory = http
         applyRequestHeaders()
-        val dataSource = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
+        val origin = androidx.media3.datasource.DefaultDataSource.Factory(context, http)
+        val dataSource = androidx.media3.datasource.DataSource.Factory {
+            ranges.wrap(origin.createDataSource()) {
+                drmConfig == null && !isArchiveItem && httpHeaders.isEmpty() && userAgent.isNullOrBlank()
+            }
+        }
         // Match mpv's buffering depth so stability doesn't drop after the handoff (Dev refinement #3).
         // The film buffer the user chose, or the tier's. The byte target below follows the same
         // choice (see [filmTargetBytes]): on Auto it is the tier's, exactly as before; a chosen buffer
@@ -765,7 +785,51 @@ class ExoSubtitleEngine(
                     ),
                 ),
             )
-            .setLoadControl(loadControl)
+            .setLoadControl(object : LoadControl {
+                // Kotlin delegation skips Java default methods. Forward every lifecycle
+                // and allocator callback implemented by this Media3 version explicitly.
+                override fun onPrepared(playerId: PlayerId) = loadControl.onPrepared(playerId)
+                override fun onStopped(playerId: PlayerId) = loadControl.onStopped(playerId)
+                override fun onReleased(playerId: PlayerId) = loadControl.onReleased(playerId)
+                override fun getAllocator(playerId: PlayerId) = loadControl.getAllocator(playerId)
+                override fun getBackBufferDurationUs(playerId: PlayerId) = loadControl.getBackBufferDurationUs(playerId)
+                override fun retainBackBufferFromKeyframe(playerId: PlayerId) = loadControl.retainBackBufferFromKeyframe(playerId)
+                override fun shouldContinueLoading(parameters: LoadControl.Parameters) = loadControl.shouldContinueLoading(parameters)
+                override fun onTracksSelected(
+                    parameters: LoadControl.Parameters,
+                    groups: androidx.media3.exoplayer.source.TrackGroupArray,
+                    selections: Array<out androidx.media3.exoplayer.trackselection.ExoTrackSelection?>,
+                ) = loadControl.onTracksSelected(parameters, groups, selections)
+
+                override fun shouldContinuePreloading(
+                    playerId: PlayerId,
+                    timeline: androidx.media3.common.Timeline,
+                    mediaPeriodId: androidx.media3.exoplayer.source.MediaSource.MediaPeriodId,
+                    bufferedDurationUs: Long,
+                ) = loadControl.shouldContinuePreloading(playerId, timeline, mediaPeriodId, bufferedDurationUs)
+
+                private var recovery = Long.MIN_VALUE
+                private var initialBuffer = 0L
+                private var sampleAt = 0L
+
+                override fun shouldStartPlayback(parameters: androidx.media3.exoplayer.LoadControl.Parameters): Boolean {
+                    if (loadControl.shouldStartPlayback(parameters)) return true
+                    if (!parameters.rebuffering || parameters.playbackSpeed <= 0f) return false
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val buffered = parameters.bufferedDurationUs
+                    if (recovery != parameters.lastRebufferRealtimeMs || buffered < initialBuffer) {
+                        recovery = parameters.lastRebufferRealtimeMs
+                        initialBuffer = buffered
+                        sampleAt = now
+                        return false
+                    }
+                    // Only shorten a genuine refill when the incoming media is
+                    // accumulating at more than twice the current playback rate.
+                    val elapsed = now - sampleAt
+                    return elapsed >= 350 && buffered >= 2_000_000 * parameters.playbackSpeed &&
+                        buffered - initialBuffer >= elapsed * 2000.0 * parameters.playbackSpeed
+                }
+            })
             .setTrackSelector(trackSelector)
             .setAudioAttributes(OWNTV_MEDIA_AUDIO, false)
             .build()
@@ -1207,7 +1271,9 @@ class ExoSubtitleEngine(
                     fps = currentFps()?.toDouble(),
                 ),
             )
-            when (f.colorInfo?.colorTransfer) {
+            val dynamicHdr = FilmFormat.video(f.sampleMimeType.orEmpty() + f.codecs.orEmpty())
+            if (dynamicHdr != null) out += StreamInfoRow(StreamInfoLabel.HDR, StreamInfoValue.Raw(dynamicHdr))
+            else when (f.colorInfo?.colorTransfer) {
                 C.COLOR_TRANSFER_ST2084 -> StreamHdrMode.HDR10_PQ
                 C.COLOR_TRANSFER_HLG -> StreamHdrMode.HLG
                 else -> null
@@ -1220,7 +1286,8 @@ class ExoSubtitleEngine(
             out += StreamInfoRow(
                 StreamInfoLabel.AUDIO,
                 StreamInfoValue.Audio(
-                    codec = f.sampleMimeType?.substringAfterLast('/')?.uppercase(),
+                    codec = FilmFormat.audio(f.sampleMimeType.orEmpty() + f.codecs.orEmpty())
+                        ?: f.sampleMimeType?.substringAfterLast('/')?.uppercase(),
                     channelCount = f.channelCount.takeIf { it > 0 },
                     sampleRateHz = f.sampleRate.takeIf { it > 0 },
                 ),

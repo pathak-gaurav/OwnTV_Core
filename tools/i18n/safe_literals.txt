@@ -1558,6 +1558,11 @@
 1	room-schema	core/src/main/java/tv/own/owntv/core/database/dao/ProgressDao.kt	e.seasonNumber AS seasonNumber, e.episodeNumber AS episodeNumber,
 1	room-schema	core/src/main/java/tv/own/owntv/core/database/dao/ProgressDao.kt	episodeSeries.remoteId AS seriesRemoteId, episodeSeries.name AS seriesName,
 1	room-schema	core/src/main/java/tv/own/owntv/core/database/dao/ProgressDao.kt	p.updatedAt AS at, p.positionMs AS positionMs, p.durationMs AS durationMs
+1	technical	core/src/main/java/tv/own/owntv/core/database/dao/ProtectedSources.kt	AES
+2	technical	core/src/main/java/tv/own/owntv/core/database/dao/ProtectedSources.kt	AES/GCM/NoPadding
+2	technical	core/src/main/java/tv/own/owntv/core/database/dao/ProtectedSources.kt	AndroidKeyStore
+1	technical	core/src/main/java/tv/own/owntv/core/database/dao/ProtectedSources.kt	owntv-source-v1
+1	technical	core/src/main/java/tv/own/owntv/core/database/dao/ProtectedSources.kt	owntv:sealed:v1:
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/RecordingDao.kt	AND programmeStartMs = :programmeStartMs
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/RecordingDao.kt	AND startMs < :stopMs AND stopMs > :startMs ORDER BY startMs ASC
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/RecordingDao.kt	AND startMs <= :now AND stopMs > :now ORDER BY startMs ASC
@@ -1709,6 +1714,7 @@
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/SourceDao.kt	UPDATE sources SET name = :name WHERE id = :id
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/SourceDao.kt	UPDATE sources SET password = NULL WHERE id = :id
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/SourceDao.kt	UPDATE sources SET serverTimeZone = :zone WHERE id = :id
+1	technical	core/src/main/java/tv/own/owntv/core/database/dao/SourceDao.kt	UPDATE sources SET username = :sealedUser, password = :sealedPassword WHERE id = :id AND username IS :oldUser AND password IS :oldPassword
 1	sql	core/src/main/java/tv/own/owntv/core/database/dao/SourceDao.kt	UPDATE sources SET vodEnginePreference = :preference WHERE id = :id
 1	room-schema	core/src/main/java/tv/own/owntv/core/database/dao/SourceDao.kt	WHERE ps.profileId = :profileId ORDER BY s.createdAt ASC
 1	room-schema	core/src/main/java/tv/own/owntv/core/database/dao/SubtitleDao.kt	DELETE FROM subtitle_cache WHERE id = :id
@@ -3332,6 +3338,7 @@
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	mp4
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	mts
 1	technical	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	position
+1	technical	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	return_result
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	rtmp
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	rtsp
 1	protocol	core/src/main/java/tv/own/owntv/core/player/ExternalPlayerLauncher.kt	title
@@ -6539,22 +6546,34 @@
 1	technical	core/src/main/java/tv/own/owntv/core/ui/stage/StageGlyph.kt	M8 8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0zM4 21a8 8 0 0 1 16 0
 1	technical	core/src/main/java/tv/own/owntv/core/ui/stage/StageGlyph.kt	M9 18l6-6-6-6
 1	technical	core/src/main/java/tv/own/owntv/core/ui/stage/StageGlyph.kt	M9.5 2.5H14.5A2.5 2.5 0 0 1 17 5V19A2.5 2.5 0 0 1 14.5 21.5H9.5A2.5 2.5 0 0 1 7 19V5A2.5 2.5 0 0 1 9.5 2.5zM11 18.5h2
-1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	.apk
+2	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	\0
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	%02x
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	APK digest mismatch
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	APK signer or version mismatch
 1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	Accept
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	DEPRECATION
 2	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	OwnTV
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	OwnTV-Stability.$abi.apk
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	OwnTV-Stability.apk
 1	protocol	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	Retry-After
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	SHA-256
 1	log	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	UpdateManager
 2	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	User-Agent
 1	mime	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	application/vnd.github+json
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	arm64-v8a
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	armeabi-v7a
 1	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	assets
 1	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	body
-1	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	browser_download_url
+2	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	browser_download_url
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	digest
 1	url	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	https://api.github.com/repos/${CoreBuildInfo.releaseRepo}/releases/latest
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	https://github.com/${CoreBuildInfo.releaseRepo}/releases/download/
 1	log	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	install cancelled by user
 1	log	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	install refused status=$status message=$message
-1	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	name
+2	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	name
 1	file-path	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	owntv-update
 1	file-path	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	owntv-update.apk
+1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	sha256:
 1	json	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	tag_name
 1	log	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	truncated: got $copied of $total bytes
 1	uri	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	tv.own.owntv.UPDATE_INSTALL_STATUS
@@ -6566,7 +6585,6 @@
 1	file-path	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	updates
 1	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	v
 1	log	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	wrong package ${info.packageName}
-2	technical	core/src/main/java/tv/own/owntv/core/update/UpdateManager.kt	x86_64
 1	technical	core/src/main/java/tv/own/owntv/core/util/CrashRecorder.kt	Crashed $stamp on thread "${thread.name}"
 1	technical	core/src/main/java/tv/own/owntv/core/util/CrashRecorder.kt	OwnTV ${CoreBuildInfo.versionName} (${CoreBuildInfo.versionCode})
 1	file-path	core/src/main/java/tv/own/owntv/core/util/CrashRecorder.kt	diagnostics
@@ -6866,6 +6884,49 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	vtt
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	webvtt
 1	technical	player-core/src/main/java/tv/own/owntv/player/ExoSubtitleEngine.kt	x-vnd.on2.vp9
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	AAC
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	DTS
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	DTS-HD
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	Dolby Atmos
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	Dolby Digital
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	Dolby Digital Plus
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	Dolby TrueHD
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	Dolby Vision
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	HDR10+
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	aac
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	ac-3
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	ac3
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	atmos
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dolby vision
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dolby-vision
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dts
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dts-hd
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dtshd
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dva1
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dvav
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dvh1
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	dvhe
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	eac3
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	ec-3
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	hdr10+
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	hdr10plus
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	joc
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	mp4a
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	true-hd
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmFormat.kt	truehd
+2	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	\0
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	.mkv
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	.mp4
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	.webm
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	Cache-Control
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	Content-Range
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	Range
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	User-Agent
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	bytes 0-65535/
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	bytes=0-65535
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	http://
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	https://
+1	technical	player-core/src/main/java/tv/own/owntv/player/FilmRanges.kt	no-store
 1	log	player-core/src/main/java/tv/own/owntv/player/HeroPreviewEngine.kt	Hero preview error: ${error.errorCodeName}
 1	log	player-core/src/main/java/tv/own/owntv/player/HeroPreviewEngine.kt	Hero preview play failed for ${HttpClient.redactUrl(url)}
 1	log	player-core/src/main/java/tv/own/owntv/player/HeroPreviewEngine.kt	Hero preview produced no frame in ${NO_FRAME_TIMEOUT_MS}ms — falling back to the poster
@@ -7394,7 +7455,7 @@
 2	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-channels
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-channels=$it
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-channels=$value
-2	protocol	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-codec-name
+4	protocol	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-codec-name
 2	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-delay
 3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-format
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	audio-out-params/channel-count
@@ -7411,7 +7472,7 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	c2.android
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-pause-initial
-3	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-pause-wait
+4	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-pause-wait
 2	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache-secs
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache=${getPropertyString("demuxer-cache-duration")}s
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	cache=${m.getPropertyString("demuxer-cache-duration")}s
@@ -7684,7 +7745,8 @@
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-aspect-override
 5	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-bitrate
 1	log	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-bitrate=${getPropertyString("video-bitrate")}
-5	protocol	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-codec
+7	protocol	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-codec
+1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-format
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-frame-info/interlaced
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-params/gamma
 1	technical	player-core/src/main/java/tv/own/owntv/player/OwnTVPlayer.kt	video-params/h

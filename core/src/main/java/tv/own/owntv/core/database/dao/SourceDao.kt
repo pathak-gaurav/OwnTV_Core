@@ -25,6 +25,9 @@ interface SourceDao {
     @Query("UPDATE sources SET password = NULL WHERE id = :id")
     suspend fun clearPassword(id: Long)
 
+    @Query("UPDATE sources SET username = :sealedUser, password = :sealedPassword WHERE id = :id AND username IS :oldUser AND password IS :oldPassword")
+    suspend fun protectCredentials(id: Long, oldUser: String?, oldPassword: String?, sealedUser: String?, sealedPassword: String?)
+
     @Delete
     suspend fun delete(source: SourceEntity)
 

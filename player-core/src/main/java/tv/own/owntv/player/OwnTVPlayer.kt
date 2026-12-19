@@ -140,6 +140,7 @@ data class PlaylistItem(
     val url: String,
     val meta: MediaMeta = MediaMeta(),
     val resolveUrl: (suspend () -> String)? = null,
+    val canPrepareRange: Boolean = false,
     /** Per-item HTTP headers (M3U `#EXTVLCOPT`/`#EXTHTTP`/`#KODIPROP`), stored `Key: Value` per line.
      *  Applied to whichever engine loads this item; null = the source's own UA/headers only. */
     val httpHeaders: String? = null,
@@ -1842,10 +1843,12 @@ class OwnTVPlayer(
         (if (shown) aspectLabel(load.displayWidthPx, load.displayHeightPx) else aspectLabel(w, h))?.let { base += it }
         _videoRes.value?.let { base += it }
         val knownFps = _videoFps.value
+        val chipGeneration = loadGeneration
         val m = mpv
         // mpv stays alive (just stopped/surfaceless) during a handoff, so check exoActive, not m == null.
         if (exoActive || m == null) {
             (knownFps ?: exoEngine?.currentFps())?.let { if (it > 0) base += "${Math.round(it)} FPS" }
+            base.addAll(exoEngine?.formatChips().orEmpty())
             exoEngine?.currentBitrateMbps()?.let { base += "%.1f Mbps".format(Locale.ROOT, it) }
             _streamChips.value = base
             return
@@ -1861,11 +1864,13 @@ class OwnTVPlayer(
                         ?.let { if (it > 0) chips += "${Math.round(it)} FPS" }
                     m.getPropertyString("video-bitrate")?.toLongOrNull()
                         ?.let { if (it > 0) chips += "%.1f Mbps".format(Locale.ROOT, it / 1_000_000.0) }
+                    FilmFormat.audio(m.getPropertyString("audio-codec-name"))?.let { chips += it }
+                    FilmFormat.video(m.getPropertyString("video-codec"))?.let { chips += it }
                     when (m.getPropertyInt("audio-params/channel-count")) {
                         1 -> "MONO"; 2 -> "STEREO"; 6 -> "5.1"; 8 -> "7.1"; else -> null
                     }?.let { chips += it }
                 }
-                _streamChips.value = chips
+                if (loadGeneration == chipGeneration && !exoActive) _streamChips.value = chips
             }
         }
     }
@@ -1993,7 +1998,7 @@ class OwnTVPlayer(
     private val exoCallbacks = object : ExoSubtitleEngine.Callbacks {
         override fun onSubtitleSelected(selected: Boolean) { _exoSubtitleOn.value = selected }
         override fun onPlayingChanged(playing: Boolean) { _isPlaying.value = playing }
-        override fun onBuffering(buffering: Boolean) { _buffering.value = buffering }
+        override fun onBuffering(buffering: Boolean) { movieBuffering(buffering); _buffering.value = buffering }
         override fun onVideoSize(width: Int, height: Int, pixelRatio: Float) {
             load.currentWidthPx = width; load.currentHeightPx = height
             // Fit's shape (see [displayAspect]); a missing or nonsense ratio means square pixels.
@@ -2019,10 +2024,13 @@ class OwnTVPlayer(
         override fun onPositionDuration(positionMs: Long, durationMs: Long, bufferedMs: Long) {
             if (_activeLocalFile.value != null && _isPlaying.value && positionMs > 0) localExoStarted = true
             _position.value = positionMs
+            if (firstPictureMs != null) filmProgress(positionMs)
             if (durationMs > 0 && _currentMeta.value.programmeLengthMs == null) _duration.value = durationMs
             _bufferedMs.value = bufferedMs
         }
         override fun onFirstFrame() {
+            filmProgress(_position.value)
+            movieBuffering(false)
             _buffering.value = false; setFreezeFrame(null)
             // Exo owns this VOD as an engine (fallback/preferred): re-list previously downloaded subs,
             // same as mpv's FILE_LOADED hook. Re-fires after each side-load re-prepare, but the
@@ -2428,6 +2436,7 @@ class OwnTVPlayer(
         // UA/Referer on mpv needs exactly the same on ExoPlayer.
         engine.userAgent = currentUserAgent
         engine.httpHeaders = currentHeaders
+        engine.ranges = filmRanges
         engine.drmConfig = currentDrm
         engine.manifestType = currentManifestType
         val restartGen = loadGeneration
@@ -3231,6 +3240,7 @@ class OwnTVPlayer(
         /** Open paused at [startPositionMs] — a background restore of an episode that was paused. */
         startPaused: Boolean = false,
         preserveAudioOrder: Boolean = false,
+        onPrepared: () -> Unit = {},
     ) {
         // Headers are a per-ITEM property in a queue (an M3U episode line can carry its own
         // #EXTVLCOPT), so they're applied in loadItem, not once for the whole queue.
@@ -3246,7 +3256,7 @@ class OwnTVPlayer(
         }
         _zoomMode.value = defaultZoom
         setVolume(defaultVolume)
-        loadItem(item, startPositionMs, startPaused)
+        loadItem(item, startPositionMs, startPaused, onPrepared)
         updateNav()
     }
 
@@ -3407,8 +3417,9 @@ class OwnTVPlayer(
     /** Load a queue item. A plain item loads its stored URL synchronously (unchanged path); an item
      *  with [PlaylistItem.resolveUrl] awaits the fresh URL off-main first, aborting if a newer
      *  load/stop supersedes it meanwhile (same generation guard as the live reconnect resolve). */
-    private fun loadItem(item: PlaylistItem, startPositionMs: Long, startPaused: Boolean = false) {
+    private fun loadItem(item: PlaylistItem, startPositionMs: Long, startPaused: Boolean = false, onPrepared: () -> Unit = {}) {
         val queueGeneration = ++queueLoadGeneration
+        _error.value = null
         finishJellyfinPlayback()
         jellyfinAlternate = null
         deleteJellyfinSubtitles()
@@ -3460,11 +3471,13 @@ class OwnTVPlayer(
                     loadUrl(url, item.meta.copy(localSubtitles = item.meta.localSubtitles + subs),
                         isLive = false, startPositionMs = startPositionMs, startPaused = startPaused)
                     trackJellyfinPlayback(jellyfinSource, item.url, media, transcode = media.directUrl == null)
+                    onPrepared()
                 } catch (_: java.io.IOException) {
                     if (gen == loadGeneration && queueGeneration == queueLoadGeneration) {
                         resolvingQueueGeneration = -1
                         _buffering.value = false
                         _error.value = PlaybackFailure.StreamLink
+                        onPrepared()
                     }
                 }
             }
@@ -3487,6 +3500,7 @@ class OwnTVPlayer(
         reconnectUrlProvider = resolve?.let { tv.own.owntv.core.stalker.ReconnectUrlProvider { it() } }
         if (resolve == null && resolveSubtitles == null) {
             loadUrl(item.url, item.meta, isLive = false, startPositionMs, startPaused = startPaused)
+            onPrepared()
             return
         }
         val gen = loadGeneration
@@ -3501,6 +3515,7 @@ class OwnTVPlayer(
                     resolvingQueueGeneration = -1
                     _buffering.value = false
                     _error.value = PlaybackFailure.StreamLink
+                    onPrepared()
                 }
                 return@launch
             }
@@ -3509,6 +3524,7 @@ class OwnTVPlayer(
             if (gen != loadGeneration || queueGeneration != queueLoadGeneration) return@launch
             resolvingQueueGeneration = -1
             loadUrl(url, meta, isLive = false, startPositionMs, startPaused = startPaused)
+            onPrepared()
         }
     }
 
@@ -3608,6 +3624,7 @@ class OwnTVPlayer(
     ) {
         // Internal retries keep the current item's notice; a new item must never inherit it.
         if (resetRetries) {
+            resetFilmStats()
             clearToast()
             trackLocalFile(meta)
         }
@@ -3647,6 +3664,7 @@ class OwnTVPlayer(
             return
         }
         isLiveContent = isLive
+        warmJob?.cancel()
         currentUrl = url
         pendingUrl = null
         currentContentKey = meta.contentKey
@@ -3773,7 +3791,10 @@ class OwnTVPlayer(
         val drmProtected = currentDrm != null
         // v44 — the playlist's own Movies & Series engine wins over the global one.
         val vodEngine = vodEngineOverride ?: vodEngine
-        val startOnExo = if (drmProtected) true else pinnedToExo ?: !vodEngine.startsOnMpv
+        val learned = if (!isLive && !isArchive && vodEngine.allowsHandover && vodEngineOverride == null) {
+            pinKey?.let { learnedExo.get(it) }
+        } else null
+        val startOnExo = if (drmProtected) true else pinnedToExo ?: learned ?: !vodEngine.startsOnMpv
         // A pin that contradicts an "only" setting re-opens the handover for this one item: the user
         // named an engine for it *against* the global rule, so locking that item to the engine they
         // overrode would leave it with no way to reach the one that plays it. Everything else keeps the
@@ -4292,6 +4313,114 @@ class OwnTVPlayer(
 
     // Keep the preview separate from actual progress. A held arrow should move the
     // thumb immediately without restarting the demuxer for every repeat event.
+    private val learnedExo = android.util.LruCache<String, Boolean>(64)
+    private var openedAt = 0L
+    private var firstPictureMs: Long? = null
+    private var stalls = 0
+    private var stalledAt = 0L
+    private var stalledMs = 0L
+    private var nextPrepared = false
+    private var seekAnchor: Long? = null
+    private var anchorUntil = 0L
+    private val previews = android.util.LruCache<Long, android.graphics.Bitmap>(30)
+    private var sampling = false
+    private var lastSample = -1L
+    private val _preview = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val seekPreview = _preview.asStateFlow()
+
+    private fun resetFilmStats() {
+        openedAt = android.os.SystemClock.elapsedRealtime()
+        firstPictureMs = null
+        stalls = 0
+        stalledAt = 0
+        stalledMs = 0
+        nextPrepared = false
+        previews.evictAll()
+        lastSample = -1
+    }
+
+    private fun movieBuffering(waiting: Boolean) {
+        if (isLiveContent || firstPictureMs == null) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (waiting && stalledAt == 0L && now > anchorUntil) {
+            stalledAt = now
+            stalls++
+            if (!exoActive && stalls in 2..4 && isRemoteFilm && !cacheTrimmed) {
+                val gen = loadGeneration
+                mpvAsync {
+                    if (gen == loadGeneration) setPropertyString("cache-pause-wait", (stalls + 2).toString())
+                }
+            }
+        } else if (!waiting && stalledAt > 0) {
+            stalledMs += now - stalledAt
+            stalledAt = 0
+        }
+    }
+
+    private fun filmProgress(position: Long) {
+        if (isLiveContent || currentMetaSnapshot().isAudioItem || !hasActiveStream) return
+        if (firstPictureMs == null) {
+            firstPictureMs = android.os.SystemClock.elapsedRealtime() - openedAt
+            if (isRemoteFilm && itemEngine.allowsHandover) {
+                currentContentKey?.let { learnedExo.put(it, exoActive) }
+            }
+        }
+        if (seekAnchor?.let { kotlin.math.abs(it - position) < 2500 } == true) seekAnchor = null
+        if (!nextPrepared && _duration.value - position in 1..60_000) {
+            nextPrepared = true
+            playlist.getOrNull(playlistIndex + 1)?.takeIf { it.resolveUrl == null && it.drmConfig == null }
+                ?.let { next ->
+                    if (exoActive && next.canPrepareRange && next.httpHeaders.isNullOrBlank() &&
+                        _bufferedMs.value - position > 10_000 && !cacheTrimmed) {
+                        warmJob = scope.launch(Dispatchers.IO) { runCatching { filmRanges.warm(warmClient, next.url) } }
+                    } else warmFilm(next.url, allowRange = false)
+                }
+        }
+        if (currentDrm != null || cacheTrimmed || sampling || !_isPlaying.value || position < 1000 ||
+            lastSample >= 0 && kotlin.math.abs(position - lastSample) < 15_000) return
+        val surface = attachedSurface?.takeIf { it.isValid } ?: return
+        val gen = loadGeneration
+        lastSample = position
+        sampling = true
+        runCatching {
+            val bitmap = android.graphics.Bitmap.createBitmap(144, 81, android.graphics.Bitmap.Config.ARGB_8888)
+            android.view.PixelCopy.request(surface, bitmap, { status ->
+                sampling = false
+                if (status == android.view.PixelCopy.SUCCESS && gen == loadGeneration && !cacheTrimmed) {
+                    previews.put(position, bitmap)
+                } else bitmap.recycle()
+            }, mainHandler)
+        }.onFailure { sampling = false }
+    }
+
+    private fun timingRow(): List<StreamInfoRow> {
+        val start = firstPictureMs ?: return emptyList()
+        val waiting = if (stalledAt > 0) android.os.SystemClock.elapsedRealtime() - stalledAt else 0L
+        val text = context.getString(tv.own.owntv.core.R.string.film_start_stats, start, stalls, stalledMs + waiting)
+        return listOf(StreamInfoRow(StreamInfoLabel.BUFFER, StreamInfoValue.Raw(text)))
+    }
+
+    private val filmRanges = FilmRanges()
+    private var warmJob: Job? = null
+    private val warmClient by lazy {
+        streamingHttp.client.newBuilder().callTimeout(2, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
+
+    fun warmFilm(url: String, allowRange: Boolean, preferExo: Boolean? = null) {
+        warmJob?.cancel()
+        warmJob = scope.launch(Dispatchers.IO) {
+            delay(650)
+            runCatching {
+                val host = java.net.URI(url).host ?: return@launch
+                if (allowRange && (preferExo ?: !vodEngine.startsOnMpv) && !hasActiveStream) {
+                    filmRanges.warm(warmClient, url)
+                } else {
+                    streamingHttp.client.dns.lookup(host)
+                }
+            }
+        }
+    }
+
     private val _scrubTarget = MutableStateFlow<Long?>(null)
     val scrubTarget = _scrubTarget.asStateFlow()
     private var scrubJob: Job? = null
@@ -4299,6 +4428,9 @@ class OwnTVPlayer(
 
     private fun cancelScrub() {
         scrubJob?.cancel()
+        seekAnchor = null
+        anchorUntil = 0
+        _preview.value = null
         _scrubTarget.value = null
     }
 
@@ -4310,12 +4442,18 @@ class OwnTVPlayer(
             return
         }
         val gen = loadGeneration
-        val target = ((_scrubTarget.value ?: _position.value) + deltaMs).coerceIn(0L, duration)
+        val lastJump = seekAnchor?.takeIf { android.os.SystemClock.elapsedRealtime() < anchorUntil }
+        val target = ((_scrubTarget.value ?: lastJump ?: _position.value) + deltaMs).coerceIn(0L, duration)
+        _preview.value = previews.snapshot().minByOrNull { kotlin.math.abs(it.key - target) }
+            ?.takeIf { kotlin.math.abs(it.key - target) <= 8000 }?.value
         scrubJob?.cancel()
         _scrubTarget.value = target
         scrubJob = scope.launch {
             delay(160)
             if (gen != loadGeneration) return@launch
+            seekAnchor = target
+            anchorUntil = android.os.SystemClock.elapsedRealtime() + 3500
+            _preview.value = null
             if (exoActive) {
                 exoEngine?.seekToKeyframe(target)
             } else if (initialized) {
@@ -4329,8 +4467,9 @@ class OwnTVPlayer(
                 restoreWaitJob?.cancel()
                 restoreWaitJob = scope.launch {
                     delay(3000)
+                    val refill = (stalls + 2).coerceIn(SmartBuffer.FILM_RESUME_WAIT_SECS, 6)
                     if (gen == loadGeneration && !exoActive) mpvAsync {
-                        if (gen == loadGeneration) setPropertyString("cache-pause-wait", SmartBuffer.FILM_RESUME_WAIT_SECS.toString())
+                        if (gen == loadGeneration) setPropertyString("cache-pause-wait", refill.toString())
                     }
                 }
             }
@@ -4616,10 +4755,10 @@ class OwnTVPlayer(
         get() = !isLiveContent && currentDrm == null && !playingJellyfinItem && !item.archiveThisItem &&
             currentUrl?.let { it.startsWith("https://", true) || it.startsWith("http://", true) } == true
 
-    fun openExternal(launcher: tv.own.owntv.core.player.ExternalPlayerLauncher): Boolean {
+    fun openExternal(launcher: tv.own.owntv.core.player.ExternalPlayerLauncher, start: ((android.content.Intent) -> Unit)? = null): Boolean {
         if (!canOpenExternally) return false
         return launcher.choose(currentUrl ?: return false, currentTitle, currentSubtitle,
-            tunedUserAgent, tunedHttpHeaders, _position.value)
+            tunedUserAgent, tunedHttpHeaders, _position.value, start)
     }
 
     /**
@@ -4671,6 +4810,9 @@ class OwnTVPlayer(
     }
 
     fun stop() {
+        warmJob?.cancel()
+        filmRanges.clear()
+        previews.evictAll()
         finishJellyfinPlayback()
         jellyfinAlternate = null
         deleteJellyfinSubtitles()
@@ -4893,6 +5035,8 @@ class OwnTVPlayer(
      * Called through [PlaybackEngines.onTrimMemory], which decides which levels count.
      */
     fun onTrimMemory() {
+        filmRanges.clear()
+        previews.evictAll()
         if (!initialized) return
         cacheTrimmed = true
         mpvAsync {
@@ -4905,15 +5049,15 @@ class OwnTVPlayer(
 
     /**
      * One re-size of a film's mpv cache from the bitrate mpv itself measured, [SmartBuffer.REFINE_AFTER_SECS]
-     * after the file opened — the load-time cap had to assume the tier's bitrate. Only with a chosen Film
-     * buffer (Auto keeps the tier's cap), never for live, and never once a low-memory trim has landed.
+     * after open. Automatic sizing covers up to 20 seconds on higher-memory devices. A selected Film
+     * buffer uses its explicit duration. A low-memory trim always wins.
      * Called from time-pos events, so it is cheap until the moment it acts, and acts once per load.
      */
     private fun maybeRefineFilmCache() {
         val l = load
         if (l.filmCacheRefined || !l.fileLoaded || isLiveContent || cacheTrimmed) return
         val userSecs = playbackSettings.value?.vodBufferSecs ?: 0
-        if (userSecs <= 0) { l.filmCacheRefined = true; return }
+        if (userSecs <= 0 && playerBudget?.lowSpec != false) { l.filmCacheRefined = true; return }
         if (android.os.SystemClock.elapsedRealtime() - l.fileLoadedAt < SmartBuffer.REFINE_AFTER_SECS * 1000) return
         l.filmCacheRefined = true
         val budget = playerBudget ?: return
@@ -4923,7 +5067,8 @@ class OwnTVPlayer(
             val video = getPropertyString("video-bitrate")?.toLongOrNull()?.takeIf { it > 0 } ?: 0L
             val audio = getPropertyString("audio-bitrate")?.toLongOrNull()?.takeIf { it > 0 } ?: 0L
             val bitrate = (video + audio).takeIf { it > 0 }
-            val bytes = SmartBuffer.mpvDemuxerMaxBytes(isLive = false, userSecs, budget, bitrate, trimmed = false)
+            val seconds = if (userSecs > 0) userSecs else minOf(20, FilmNetwork.bufferSecs(0, budget))
+            val bytes = SmartBuffer.mpvDemuxerMaxBytes(isLive = false, seconds, budget, bitrate, trimmed = false)
             setPropertyString("demuxer-max-bytes", bytes)
             android.util.Log.i(TAG, "film_buffer refined cache=$bytes bitrate=${bitrate ?: -1} buffer=${userSecs}s")
         }
@@ -5237,10 +5382,11 @@ class OwnTVPlayer(
             val out = ArrayList<StreamInfoRow>()
             out += StreamInfoRow(StreamInfoLabel.ENGINE, StreamInfoValue.Engine(StreamEngine.EXOPLAYER, mode))
             out += exoEngine?.streamInfo().orEmpty()
+            out += timingRow()
             currentUrl?.let { out += StreamInfoRow(StreamInfoLabel.SOURCE, StreamInfoValue.Source(HttpClient.redactUrl(it))) }
             return out
         }
-        return readOnMpv { mpvStreamInfo(it) } ?: emptyList()
+        return readOnMpv { mpvStreamInfo(it) }.orEmpty() + timingRow()
     }
 
     /** The mpv half of [streamInfo]: ~25 property reads, which is why it runs on [mpvExecutor] and never
@@ -5273,7 +5419,9 @@ class OwnTVPlayer(
                 ),
             )
         }
-        when (str("video-params/gamma")?.lowercase()) {
+        val hdr = FilmFormat.video(str("video-codec").orEmpty() + str("video-format").orEmpty())
+        if (hdr != null) out += StreamInfoRow(StreamInfoLabel.HDR, StreamInfoValue.Raw(hdr))
+        else when (str("video-params/gamma")?.lowercase()) {
             "pq" -> StreamHdrMode.HDR10_PQ
             "hlg" -> StreamHdrMode.HLG
             null -> null
@@ -5313,7 +5461,7 @@ class OwnTVPlayer(
             out += StreamInfoRow(
                 StreamInfoLabel.AUDIO,
                 StreamInfoValue.Audio(
-                    codec = str("audio-codec-name")?.uppercase(),
+                    codec = FilmFormat.audio(str("audio-codec-name")) ?: str("audio-codec-name")?.uppercase(),
                     channelCount = channelCount,
                     sampleRateHz = sampleRate,
                     bitsPerSecond = audioBitrate,
@@ -5632,7 +5780,10 @@ class OwnTVPlayer(
                 _position.value = value * 1000
                 if (value > 0) load.expectingPlayback = false // playback actually started
                 // Not before this load's FILE_LOADED: a time-pos still in flight is the previous file's.
-                if (value > 0 && load.fileLoaded) _playbackStarted.value = true
+                if (value > 0 && load.fileLoaded) {
+                    _playbackStarted.value = true
+                    filmProgress(_position.value)
+                }
                 logLiveFirstPosition()
                 maybeRefineFilmCache()
             }
@@ -5758,7 +5909,7 @@ class OwnTVPlayer(
                 _isPlaying.value = !value
                 load.pausedAtMs = if (value) android.os.SystemClock.elapsedRealtime() else 0L
             }
-            "paused-for-cache" -> { mpvPausedForCache = value; _buffering.value = value }
+            "paused-for-cache" -> { mpvPausedForCache = value; movieBuffering(value); _buffering.value = value }
         }
     }
 

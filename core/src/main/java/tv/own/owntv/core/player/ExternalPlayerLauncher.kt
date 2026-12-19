@@ -44,8 +44,8 @@ class ExternalPlayerLauncher(private val context: Context) {
         startPositionMs: Long = 0L,
     ): Boolean = launch(url, title, subtitle, userAgent, httpHeaders, startPositionMs, audio = false)
 
-    fun choose(url: String, title: String?, subtitle: String?, userAgent: String?, httpHeaders: String?, position: Long) =
-        launch(url, title, subtitle, userAgent, httpHeaders, position, audio = false, choose = true)
+    fun choose(url: String, title: String?, subtitle: String?, userAgent: String?, httpHeaders: String?, position: Long, start: ((Intent) -> Unit)? = null) =
+        launch(url, title, subtitle, userAgent, httpHeaders, position, audio = false, choose = true, start = start)
 
     fun launchLocal(file: tv.own.owntv.core.files.LocalFile): Boolean = launch(
         file.location, file.title, null, null, null, 0,
@@ -61,6 +61,7 @@ class ExternalPlayerLauncher(private val context: Context) {
         startPositionMs: Long,
         audio: Boolean,
         choose: Boolean = false,
+        start: ((Intent) -> Unit)? = null,
     ): Boolean {
         val uri = uriFor(url)
         if (uri == null) {
@@ -84,14 +85,20 @@ class ExternalPlayerLauncher(private val context: Context) {
 
             if (context.packageManager.queryIntentActivities(intent, 0).isEmpty()) continue
             if (choose) {
-                val chooser = Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (start != null) {
+                    intent.flags = intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK.inv()
+                    intent.putExtra("return_result", true)
+                }
+                val chooser = Intent.createChooser(intent, null)
                 if (mime != null) {
                     // Some TV browsers register for web links only. Include a bare
                     // URL option without passing video request headers to a browser.
                     val web = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
                     chooser.putExtra(Intent.EXTRA_ALTERNATE_INTENTS, arrayOf(web))
                 }
-                return startActivity(chooser)
+                if (start != null) return runCatching { start(chooser) }
+                    .onFailure { toast(localizedContext().getString(tv.own.owntv.core.R.string.player_external_not_found)) }.isSuccess
+                return startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             // The intent itself, never Intent.createChooser: only the system's own "Open with" window
             // offers Just once / Always, so a user can make one player the default.

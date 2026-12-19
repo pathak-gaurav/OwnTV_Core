@@ -681,4 +681,5 @@
     <string name="audio_track">Track</string>
     <!-- Translators: Path field in the music player. -->
     <string name="audio_file">File</string>
+    <string name="film_start_stats">Start %1$d ms  /  %2$d stalls  /  %3$d ms waiting</string>
 </resources>

@@ -129,7 +129,9 @@ import tv.own.owntv.core.database.dao.SubtitleDao
 /** Room entry point; its generated `_Impl` is loaded by name and retained by release keep rules. */
 abstract class OwnTVDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
-    abstract fun sourceDao(): SourceDao
+    protected abstract fun storedSources(): SourceDao
+    private val sources by lazy { tv.own.owntv.core.database.dao.ProtectedSources(storedSources()) }
+    fun sourceDao(): SourceDao = sources
     abstract fun categoryDao(): CategoryDao
     abstract fun channelDao(): ChannelDao
     abstract fun movieDao(): MovieDao

@@ -289,6 +289,20 @@ class MpvEngineTest {
     }
 
     @Test
+    fun consecutiveSeeksAccumulateBeforeTheClockCatchesUp() {
+        h.playFilm(F1)
+        h.opened(20, 3600)
+        h.player.seekBy(10_000)
+        h.advance(250)
+        h.player.seekBy(10_000)
+        assertEquals(40_000L, h.player.scrubTarget.value)
+        h.player.seekTo(1000)
+        h.advance(250)
+        assertNull(h.player.scrubTarget.value)
+        assertEquals("absolute", h.core.commands.last { it.first() == "seek" }.last())
+    }
+
+    @Test
     fun aNewFilmCancelsPendingScrub() {
         h.playFilm(F1)
         h.opened(20, 3600)

@@ -6,7 +6,6 @@ import androidx.work.ExistingWorkPolicy
 import kotlinx.coroutines.flow.first
 import tv.own.owntv.core.database.dao.EpgDao
 import tv.own.owntv.core.database.dao.ProfileDao
-import tv.own.owntv.core.database.dao.resolveExistingProfileId
 import tv.own.owntv.core.epg.EpgSourceStore
 import tv.own.owntv.core.repository.SourceRepository
 import tv.own.owntv.core.settings.EpgAutoRefresh
@@ -59,11 +58,12 @@ class AutoRefresh(
             }
         }
         val nowMs = System.currentTimeMillis()
-        val pid = profileDao.resolveExistingProfileId(settings.activeProfileId.first()) ?: return
+        val profiles = profileDao.getAllOnce()
         // --- Playlist sources ---
         val playlistModes = settings.playlistAutoRefresh.first()
         if (playlistModes.isNotEmpty()) {
-            sourceRepository.observeSources(pid).first().forEach { source ->
+            profiles.flatMap { sourceRepository.observeSources(it.id).first() }
+                .distinctBy { it.id }.forEach { source ->
                 val mode = playlistModes[source.id] ?: PlaylistRefresh.OFF
                 if (playlistRefreshDue(mode, source.lastSyncAt, nowMs, includeStartup)) {
                     val counts = importFinalizer.contentCounts(source.id)

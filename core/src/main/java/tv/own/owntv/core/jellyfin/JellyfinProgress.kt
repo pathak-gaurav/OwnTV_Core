@@ -184,7 +184,7 @@ class JellyfinProgress(
         for ((key, raw) in pending.all) {
             val report = (raw as? String)?.let(::decode)
             val source = report?.let { sourceFor(it) }
-            if (source != null && report != null) {
+            if (source != null) {
                 try {
                     client.reportOfflinePlayback(source, report.item, report.event)
                 } catch (e: IOException) {

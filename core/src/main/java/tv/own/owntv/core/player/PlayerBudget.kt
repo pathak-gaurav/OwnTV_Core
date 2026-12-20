@@ -54,18 +54,29 @@ data class PlayerBudget(
 
         fun of(context: Context): PlayerBudget = cached ?: compute(context).also { cached = it }
 
-        private fun compute(context: Context): PlayerBudget {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        private fun small(ceiling: Long = 96 * MIB) = PlayerBudget(
+            demuxerMaxBytes = "48MiB", demuxerBackBytes = "16MiB",
+            readaheadSecs = "10", cacheSecs = "30", lowSpec = true,
+            filmCeilingBytes = ceiling,
+        )
+
+        // Some firmware denies access to memory statistics. Image loading and the
+        // player both ask for this budget, even before a stream is selected.
+        internal fun withMemoryFallback(read: () -> PlayerBudget): PlayerBudget = try {
+            read()
+        } catch (_: RuntimeException) {
+            small()
+        }
+
+        private fun compute(context: Context): PlayerBudget = withMemoryFallback {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return@withMemoryFallback small()
+            if (am.isLowRamDevice) return@withMemoryFallback small()
             val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
             val totalGb = info.totalMem / (1024.0 * 1024.0 * 1024.0)
-            return when {
-                am.isLowRamDevice || totalGb < 3.0 -> PlayerBudget(
-                    // TV-class: retain the cautious low-RAM cap unless memory headroom permits more.
-                    demuxerMaxBytes = "48MiB", demuxerBackBytes = "16MiB",
-                    readaheadSecs = "10", cacheSecs = "30", lowSpec = true,
-                    filmCeilingBytes = if (am.isLowRamDevice) 96 * MIB
-                    else filmCeiling(info, 96 * MIB, LOW_FILM_CEILING_BYTES),
-                )
+            when {
+                info.totalMem <= 0 -> small()
+                totalGb < 3.0 -> small(filmCeiling(info, 96 * MIB, LOW_FILM_CEILING_BYTES))
                 totalGb < 6.0 -> PlayerBudget(
                     demuxerMaxBytes = "128MiB", demuxerBackBytes = "32MiB",
                     readaheadSecs = "30", cacheSecs = "60", lowSpec = false,

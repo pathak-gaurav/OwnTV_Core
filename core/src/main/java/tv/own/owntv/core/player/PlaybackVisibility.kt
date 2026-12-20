@@ -99,7 +99,7 @@ class PlaybackVisibilityWatch(context: Context) {
     private val machine = PlaybackVisibility()
     private val handler = Handler(Looper.getMainLooper())
     private val listeners = mutableListOf<(Boolean) -> Unit>()
-    private val audio = app.getSystemService(AudioManager::class.java)
+    private val audio = optionalTvService { app.getSystemService(AudioManager::class.java) }
     private var hdmiPlugged: Boolean? = null
     private var lastPresent = true
     private val tick = Runnable { dispatch(machine.tick(now())) }
@@ -107,10 +107,10 @@ class PlaybackVisibilityWatch(context: Context) {
     val visible: Boolean get() = machine.visible
 
     init {
-        audio?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
+        optionalTvService { audio?.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = readOutputs()
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = readOutputs()
-        }, handler)
+        }, handler) }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 hdmiPlugged = intent.getIntExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 1) != 0
@@ -118,16 +118,18 @@ class PlaybackVisibilityWatch(context: Context) {
             }
         }
         val filter = IntentFilter(AudioManager.ACTION_HDMI_AUDIO_PLUG)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            app.registerReceiver(receiver, filter)
+        optionalTvService {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                app.registerReceiver(receiver, filter)
+            }
         }
-        app.getSystemService(DisplayManager::class.java)?.registerDisplayListener(object : DisplayManager.DisplayListener {
+        optionalTvService { app.getSystemService(DisplayManager::class.java)?.registerDisplayListener(object : DisplayManager.DisplayListener {
             override fun onDisplayChanged(displayId: Int) { machine.displayChanged(now()); reschedule() }
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
-        }, handler)
+        }, handler) }
         readOutputs()
     }
 
@@ -140,7 +142,7 @@ class PlaybackVisibilityWatch(context: Context) {
     fun activityStopped() = dispatch(machine.activityStopped())
 
     private fun readOutputs() {
-        val types = audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.map { it.type } ?: return
+        val types = optionalTvService { audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.map { it.type } } ?: return
         val present = AudioOutputPresence.present(types, hdmiPlugged)
         if (present != lastPresent) Log.i(TAG, if (present) "audio output back" else "no audio output left")
         lastPresent = present
@@ -172,4 +174,13 @@ class PlaybackVisibilityWatch(context: Context) {
     private companion object {
         const val TAG = "OwnTV-Visibility"
     }
+}
+
+
+// HDMI and display hints are optional. Activity start/stop remains authoritative
+// when an OEM omits a service or rejects listener registration.
+internal fun <T> optionalTvService(query: () -> T): T? = try {
+    query()
+} catch (_: RuntimeException) {
+    null
 }

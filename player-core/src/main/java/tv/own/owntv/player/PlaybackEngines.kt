@@ -52,13 +52,14 @@ class PlaybackEngines(
     }
 
     private suspend fun pollMemory() {
-        val am = player.appContext.getSystemService(ActivityManager::class.java) ?: return
+        val am = try { player.appContext.getSystemService(ActivityManager::class.java) }
+            catch (_: RuntimeException) { null } ?: return
         val info = ActivityManager.MemoryInfo()
         var applied = Pressure.NONE
         Log.i(TAG, "memory poll on")
         try {
             while (true) {
-                am.getMemoryInfo(info)
+                try { am.getMemoryInfo(info) } catch (_: RuntimeException) { return }
                 val pressure = pressureOf(info.lowMemory, info.availMem, info.threshold)
                 // Once per pressure episode: act when it rises, re-arm when it is over.
                 if (pressure > applied) {

@@ -2086,6 +2086,15 @@ class OwnTVPlayer(
         // (preferred-for-VOD, or an mpv fallback) is labelled as fast as one played on mpv.
         override fun onAudioOnlyMedia(audioOnly: Boolean) { if (!_audioOnly.value) _audioOnlyMedia.value = audioOnly }
         override fun onError(failure: PlaybackFailure) {
+            if (failure == PlaybackFailure.AccountInUse && item.exoVodFallback) {
+                deactivateExo(restoreSurface = false)
+                _engineChip.value = "EXO"
+                closeFilmRelay()
+                _isPlaying.value = false
+                _buffering.value = false
+                _error.value = failure
+                return
+            }
             // Image-sub handoff → give playback back to mpv. Engine chains: Exo-as-primary falls back to
             // mpv; Exo-as-fallback means mpv already failed this item, so reloading it there would just
             // loop — surface the combined both-engines error.
@@ -2412,7 +2421,7 @@ class OwnTVPlayer(
                 setPropertyString("vo", "null")
                 runCatching { this.detachSurface() }; mpvHasSurface = false // mpv's detachSurface (the receiver), not OwnTVPlayer's
                 scope.launch {
-                    delay(DECODER_RELEASE_MS) // let mpv's MediaCodec finish releasing before ExoPlayer claims the decoder
+                    delay(FilmNetwork.handoffDelay(LiveStreamQuirks.isSingleSession(url)))
                     if (gen != loadGeneration) return@launch // superseded meanwhile
                     pendingUrl = url
                     load.pendingSeekMs = pos
@@ -2511,6 +2520,9 @@ class OwnTVPlayer(
         }
         val extSelect = item.pendingExoExternalSelect
         item.pendingExoExternalSelect = null
+        engine.opening?.close()
+        engine.opening = pendingOpening
+        pendingOpening = null
         engine.start(
             filmTransport(url), pos, surface, sub?.lang, sub?.typeIndex ?: -1, fallback = item.exoVodFallback,
             // Re-seed this session's external subs so they stay listed across the engine switch;
@@ -2709,7 +2721,12 @@ class OwnTVPlayer(
             else if (selSub != null) item.pendingSelectSubOrdinal = selSub.typeIndex.takeIf { it >= 0 }
             item.exoPrimaryThisItem = false
             item.exoFailureBeforeMpv = null
-            deactivateExo() // releases Exo's codec
+            // The old Exo surface is about to be destroyed. Attaching mpv
+            // to it first can wedge the video output before loadfile runs.
+            val gen = ++loadGeneration
+            deactivateExo(restoreSurface = false)
+            _isPlaying.value = false
+            item.sessionRetried = false
             item.triedExoVodFallback = false // re-arm the auto-fallback for the manual choice
             // The click is a per-item exception to the global setting, so it also re-opens the handover
             // an "only" mode would otherwise forbid — the user is switching engines by hand precisely
@@ -2719,8 +2736,8 @@ class OwnTVPlayer(
             // Remember the choice for THIS item (like Live's compatibility mode remembers the channel).
             scope.launch { vodEngineStore.pin(currentContentKey ?: url, tv.own.owntv.core.player.VodEnginePin.MPV) }
             scope.launch {
-                delay(DECODER_RELEASE_MS) // let ExoPlayer's MediaCodec finish releasing before mpv claims the decoder
-                if (currentUrl != url) return@launch // superseded (user zapped/backed out meanwhile)
+                delay(FilmNetwork.handoffDelay(LiveStreamQuirks.isSingleSession(url)))
+                if (gen != loadGeneration || currentUrl != url) return@launch // superseded (user zapped/backed out meanwhile)
                 forceSurfaceResetNextLoad = true
                 loadUrl(url, currentMetaSnapshot(), isLive = false, pos, resetRetries = false)
             }
@@ -2761,7 +2778,7 @@ class OwnTVPlayer(
                 setPropertyString("vo", "null")
                 runCatching { this.detachSurface() }; mpvHasSurface = false
                 scope.launch {
-                    delay(DECODER_RELEASE_MS) // let mpv's MediaCodec finish releasing before ExoPlayer claims the decoder
+                    delay(FilmNetwork.handoffDelay(LiveStreamQuirks.isSingleSession(url)))
                     if (gen != loadGeneration) return@launch // superseded meanwhile
                     if (localAudio) {
                         startExo(url, pos, surface = null, sub = carrySub)
@@ -2928,7 +2945,7 @@ class OwnTVPlayer(
     }
 
     /** Tear down the Exo handoff and give the surface back to mpv (does NOT reload — caller decides). */
-    private fun deactivateExo(keepIdle: Boolean = false) {
+    private fun deactivateExo(keepIdle: Boolean = false, restoreSurface: Boolean = true) {
         if (!exoActive) {
             if (!keepIdle) exoEngine?.stop()
             return
@@ -2944,7 +2961,7 @@ class OwnTVPlayer(
         setFreezeFrame(null)
         exoEngine?.stop(keepIdle = keepIdle)
         pendingImageSub = null
-        reattachMpvSurface()
+        if (restoreSurface) reattachMpvSurface()
     }
 
     /** Hand playback back to mpv (image sub turned off, a text sub picked, or an Exo failure), resuming
@@ -3878,8 +3895,19 @@ class OwnTVPlayer(
                 }.getOrNull()
             }
         }
-        discardPreparedFilm()
         val startOnExo = if (drmProtected) true else pinnedToExo ?: learned ?: !vodEngine.startsOnMpv
+        pendingOpening?.close()
+        pendingOpening = null
+        if (startOnExo && resetRetries && isRemoteFilm && currentManifestType == null &&
+            currentHeaders.isEmpty() && filmRelay == null && reconnectUrlProvider == null) {
+            val agent = currentUserAgent ?: HttpClient.DEFAULT_USER_AGENT
+            if (focusedOpening?.matches(url, agent) == true) {
+                pendingOpening = focusedOpening
+                focusedOpening = null
+                moviePreloaded = true
+            }
+        }
+        discardPreparedFilm()
         // A pin that contradicts an "only" setting re-opens the handover for this one item: the user
         // named an engine for it *against* the global rule, so locking that item to the engine they
         // overrode would leave it with no way to reach the one that plays it. Everything else keeps the
@@ -4002,7 +4030,7 @@ class OwnTVPlayer(
                         playing = _isPlaying.value,
                         buffering = _buffering.value,
                         fileLoaded = load.fileLoaded,
-                        decoderHadTime = now - load.fileLoadedAt > DECODER_GRACE_AFTER_LOAD_MS,
+                        decoderHadTime = now - load.fileLoadedAt > FilmWatchdog.decoderGrace(isRemoteFilm && load.openedAtStart),
                         // Audio Mode is exempt for the same reason as on live: `vid=no` is the app turning
                         // the picture off on purpose. mpv sets `video-codec` as soon as track selection happens.
                         noVideoTrack = _audioOnly.value || load.currentVideoCodec == null,
@@ -4034,8 +4062,10 @@ class OwnTVPlayer(
                             load.expectingPlayback = false
                             _buffering.value = true
                             hardReset()
+                            val resetGen = loadGeneration
                             if (url != null) {
                                 delay(CORE_RESET_SETTLE_MS) // let the fresh mpv core + recreated surface settle
+                                if (resetGen != loadGeneration || currentUrl != url) return@launch
                                 // An archive restarts from its beginning — see [reload].
                                 loadUrl(url, currentMetaSnapshot(), isLiveContent, if (archive) 0L else watchdog.openedAtPos, resetRetries = false, isArchive = archive)
                             }
@@ -4043,8 +4073,13 @@ class OwnTVPlayer(
                         }
                         FilmWatchdog.Step.FROZEN_AGAIN -> {
                             // Frozen again after a fresh core: for an archive, the engine that waits for a keyframe.
-                            if (item.archiveThisItem && fallbackToExoVod(PlaybackFailure.MpvOpenDecode, mpvStuck = true)) {
+                            if ((item.archiveThisItem || isRemoteFilm) && fallbackToExoVod(PlaybackFailure.MpvOpenDecode, mpvStuck = true)) {
                                 android.util.Log.w(TAG, "watchdog — archive froze twice on mpv, handing to ExoPlayer")
+                            } else if (isRemoteFilm) {
+                                load.expectingPlayback = false
+                                _isPlaying.value = false
+                                _buffering.value = false
+                                _error.value = vodErrorMessage(PlaybackFailure.MpvOpenDecode)
                             }
                             return@launch
                         }
@@ -4056,7 +4091,10 @@ class OwnTVPlayer(
                             if (!_audioOnly.value) _audioOnlyMedia.value = true
                             return@launch
                         }
-                        FilmWatchdog.Step.SESSION_REFUSED -> return@launch
+                        FilmWatchdog.Step.SESSION_REFUSED -> {
+                            handleBusyFilm(gen)
+                            return@launch
+                        }
                         FilmWatchdog.Step.OPEN_RESET, FilmWatchdog.Step.OPEN_AGAIN -> if (archiveHlsFallbackUrl() != null) {
                             // A catch-up asked for as HLS that has not opened even in its longer allowance: the
                             // same address again, or on ExoPlayer, waits on the same slow playlist. Ask for the
@@ -4071,6 +4109,10 @@ class OwnTVPlayer(
                             loadUrl(tsInstead, currentMetaSnapshot(), isLiveContent, 0L, resetRetries = false, isArchive = true)
                             return@launch
                         } else if (step == FilmWatchdog.Step.OPEN_RESET) {
+                            // An unopened movie has no decoded state to preserve. Do not
+                            // spend another full timeout on the same demuxer before Exo.
+                            if (isRemoteFilm && itemEngine.allowsHandover && !item.triedExoVodFallback &&
+                                fallbackToExoVod(PlaybackFailure.MpvOpenDecode, mpvStuck = true)) return@launch
                             // Stage 1: demuxer hung during probe — stuck, not just slow.
                             // First strike: reset silently and reload the same item once. The common
                             // trigger is auto-play advancing while the provider still holds the finished
@@ -4084,8 +4126,10 @@ class OwnTVPlayer(
                             load.expectingPlayback = false
                             _buffering.value = true
                             hardReset()
+                            val resetGen = loadGeneration
                             if (url != null) {
                                 delay(CORE_RESET_SETTLE_MS) // let the fresh mpv core + recreated surface settle
+                                if (resetGen != loadGeneration || currentUrl != url) return@launch
                                 loadUrl(url, currentMetaSnapshot(), isLiveContent, seekMs, resetRetries = false, isArchive = archive)
                             }
                             return@launch
@@ -4358,6 +4402,9 @@ class OwnTVPlayer(
             // A resumed film opens at its position in one step — see [MpvLoadCommand]. Set on every load,
             // so nothing else inherits it; read back, so a value mpv did not take falls back to the seek.
             val startMs = if (isLiveContent) 0L else load.pendingSeekMs
+            // Resume remote movies at a sync sample. Exact seeks can require
+            // decoding an entire 4K GOP before the first visible frame.
+            setPropertyString("hr-seek", if (isRemoteFilm && startMs > 0) "no" else "absolute")
             setPropertyString("start", MpvLoadCommand.startOption(startMs))
             load.openedAtStart = startMs > 0 && getPropertyString("start").let { it != null && it != "none" }
             loadfileWithStopClassification(filmTransport(url), "replacement loadfile")
@@ -4629,12 +4676,56 @@ class OwnTVPlayer(
     }
 
     private var warmJob: Job? = null
+    private var focusedOpening: FocusedFilm? = null
+    private var pendingOpening: FocusedFilm? = null
+
+    fun cancelMovieFocus() {
+        focusedOpening?.close()
+        focusedOpening = null
+    }
+
+    fun warmCatalogMovie(url: String, key: String?, limit: Int, override: tv.own.owntv.core.player.EnginePreference?, selected: Boolean = false) {
+        if (hasActiveStream || cacheTrimmed) return
+        // A focus move is not a tune. On a single slot, don't acquire it until OK.
+        if (!selected && (limit <= 1 || LiveStreamQuirks.isSingleSession(url))) return warmFilm(url, 1)
+        if (key == null) return warmFilm(url, limit)
+        val preference = override ?: vodEngine
+        val exo = when {
+            key in vodPinnedMpv || url in vodPinnedMpv -> false
+            key in vodPinnedExo || url in vodPinnedExo -> true
+            override != null || !preference.allowsHandover -> !preference.startsOnMpv
+            else -> learnedExo.get(key) ?: rememberedEngine(key)
+                ?: filmPerformance.get(tv.own.owntv.core.player.sourceIdOfPinKey(key))?.preferredEngine()
+                ?: !preference.startsOnMpv
+        }
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return
+        if (!exo || uri.scheme !in setOf("http", "https") || uri.userInfo != null ||
+            uri.path?.substringAfterLast('.')?.lowercase() !in setOf("mp4", "mkv", "webm") ||
+            (limit > 1 && parallelFilms.value && !LiveStreamQuirks.isSingleSession(url) &&
+                directFilmHosts.get(LiveStreamQuirks.hostKey(url)) != true) ||
+            (playbackSettings.value?.vodNetworkTimeoutSecs ?: 0) != 0) {
+            warmFilm(url, limit)
+            return
+        }
+        val source = tv.own.owntv.core.player.sourceIdOfPinKey(key)
+        val agent = if (source >= 0 && filmPrefs.getLong("ua_$source", 0) > System.currentTimeMillis())
+            HttpClient.FALLBACK_USER_AGENT else HttpClient.DEFAULT_USER_AGENT
+        if (focusedOpening?.matches(url, agent) == true) return
+        discardPreparedFilm()
+        val opening = runCatching { FocusedFilm(streamingHttp.client, url, agent) }.getOrNull() ?: return
+        focusedOpening = opening
+        warmJob = scope.launch {
+            delay(12_000)
+            if (focusedOpening === opening) cancelMovieFocus()
+        }
+    }
     private var preparedFilm: FilmRelay? = null
     private var preparedReady = false
     private var preparedTracks: PreparedFilmTracks? = null
     private var preparedLimit = 1
 
     private fun discardPreparedFilm() {
+        cancelMovieFocus()
         warmJob?.cancel()
         preparedFilm?.close()
         preparedFilm = null
@@ -4729,13 +4820,17 @@ class OwnTVPlayer(
         val target = ((_scrubTarget.value ?: lastJump ?: _position.value) + deltaMs).coerceIn(0L, duration)
         _preview.value = previews.snapshot().minByOrNull { kotlin.math.abs(it.key - target) }
             ?.takeIf { kotlin.math.abs(it.key - target) <= 8000 }?.value
+        val restricted = isRemoteFilm && (filmConnectionLimit <= 1 || currentUrl?.let { LiveStreamQuirks.isSingleSession(it) } == true)
+        val waitMs = if (exoActive && isRemoteFilm && (restricted || filmRelay == null)) FilmNetwork.scrubDelayMs(
+            _scrubTarget.value != null || lastJump != null || _buffering.value, _position.value, _bufferedMs.value, target,
+        ) else 160L
         scrubJob?.cancel()
         _scrubTarget.value = target
         scrubJob = scope.launch {
             delay(70)
             if (gen != loadGeneration) return@launch
-            filmRelay?.predict(target, duration)
-            delay(90)
+            if (!restricted) filmRelay?.predict(target, duration)
+            delay(waitMs - 70)
             if (gen != loadGeneration) return@launch
             seekAnchor = target
             seekMetricAt = android.os.SystemClock.elapsedRealtime()
@@ -4773,7 +4868,8 @@ class OwnTVPlayer(
     fun seekTo(positionMs: Long) {
         cancelScrub()
         if (isLiveContent) return
-        filmRelay?.predict(positionMs, _duration.value)
+        if (filmConnectionLimit > 1 && currentUrl?.let { LiveStreamQuirks.isSingleSession(it) } != true)
+            filmRelay?.predict(positionMs, _duration.value)
         seekMetricAt = android.os.SystemClock.elapsedRealtime()
         seekMetricTarget = positionMs
         if (exoActive) { exoEngine?.seekTo(positionMs); return }
@@ -5124,6 +5220,8 @@ class OwnTVPlayer(
     }
 
     fun stop() {
+        pendingOpening?.close()
+        pendingOpening = null
         closeFilmRelay()
         discardPreparedFilm()
         if (!exoActive) exoEngine?.stop()
@@ -5428,6 +5526,8 @@ class OwnTVPlayer(
     }
 
     fun release() {
+        pendingOpening?.close()
+        pendingOpening = null
         discardPreparedFilm()
         closeFilmRelay()
         // Before the scope dies: the stop report is queued in core and outlives the player.
@@ -6187,7 +6287,7 @@ class OwnTVPlayer(
         if (load.decodeGuardTripped || softwareAbove1080p) return
         val hw = load.currentHwdec ?: return
         val h = load.currentHeightPx
-        if (h <= 1080 || (hw != "no" && hw.isNotEmpty())) return
+        if (h <= 1080 || hw != "no") return
         android.util.Log.w(TAG, "Decode guard TRIPPED: ${h}px on software decoder")
         load.decodeGuardTripped = true
         if (isRemoteFilm && canTryCopyRescue() && !item.forceCopyThisLoad &&
@@ -6236,6 +6336,7 @@ class OwnTVPlayer(
     }
 
     private fun onProperty(property: String, value: String) {
+        if (exoActive) return
         when (property) {
             "hwdec-current" -> {
                 android.util.Log.i(TAG, "hwdec-current='$value' (height=${load.currentHeightPx}px, setting=${if (hwDecoding) "on" else "off"})")
@@ -6578,9 +6679,14 @@ class OwnTVPlayer(
         val gen = loadGeneration
         val chainFailed = videoChainFailed
         scope.launch {
-            withTimeoutOrNull(DECODE_CHECK_MS) { chainFailed.await() }
-            if (gen != loadGeneration) return@launch
+            // On a resumed 4K stream the track can be known several seconds
+            // before the codec receives its first sync sample. A real chain
+            // failure still wakes this check immediately.
+            val resumedFilm = isRemoteFilm && load.openedAtStart
+            withTimeoutOrNull(if (resumedFilm) FilmWatchdog.decoderGrace(true) else DECODE_CHECK_MS) { chainFailed.await() }
+            if (gen != loadGeneration || exoActive) return@launch
             mpvAsync {
+                if (gen != loadGeneration || exoActive) return@mpvAsync
                 val hw = getPropertyString("hwdec-current") ?: ""
                 val h = getPropertyInt("height") ?: 0
                 android.util.Log.i(TAG, "decode check: hwdec-current='$hw' height=${h}px direct=${_directRender.value}")
@@ -6685,6 +6791,29 @@ class OwnTVPlayer(
         }
     }
 
+    private fun handleBusyFilm(gen: Int) {
+        val url = currentUrl ?: return
+        if (gen != loadGeneration || !load.expectingPlayback || exoActive) return
+        LiveStreamQuirks.rememberSessionLimit(url)
+        load.expectingPlayback = false
+        _isPlaying.value = false
+        closeFilmRelay()
+        if (!isRemoteFilm || !FilmNetwork.retryBusy(item.sessionRetried, playbackSettings.value?.vodReconnects ?: 1)) {
+            _buffering.value = false
+            _error.value = PlaybackFailure.AccountInUse
+            return
+        }
+        item.sessionRetried = true
+        _buffering.value = true
+        val resume = load.pendingSeekMs
+        scope.launch {
+            delay(FilmNetwork.SESSION_RELEASE_MS)
+            if (gen != loadGeneration || currentUrl != url || exoActive || load.fileLoaded) return@launch
+            if (reconnectUrlProvider != null) reload(url, isLive = false, resetRetries = false)
+            else loadUrl(url, currentMetaSnapshot(), isLive = false, startPositionMs = resume, resetRetries = false)
+        }
+    }
+
     /** An END_FILE that no credit absorbed and that was not our own stop (see [event]). */
     private fun onEndFile(gen: Int, reason: Int, code: Int) {
         // The file that ended belonged to a load since replaced or stopped; what follows is about this one.
@@ -6697,16 +6826,8 @@ class OwnTVPlayer(
         // stream the same symptom is routine (a provider 5xx on zap, a stalled edge, a `.ts`
         // channel the panel only serves as HLS), and resetting here returns before the live
         // retry ladder below ever runs, so the channel dies on the first hiccup.
-        // A film refused as "account already in use" was not rejected by the demuxer: no reset and
-        // no ExoPlayer hand-off can open it while the session is held — both only left a spinner
-        // that never cleared. Say so at once; Retry tries again when the user has freed the session.
-        if (!load.fileLoaded && load.expectingPlayback && !isLiveContent && isSessionLimitRefusal(load.lastMpvError)) {
-            currentUrl?.let { LiveStreamQuirks.rememberSessionLimit(it) }
-            android.util.Log.w(TAG, "END_FILE before FILE_LOADED — account session in use, showing the error")
-            load.expectingPlayback = false; _buffering.value = false
-            _error.value = vodErrorMessage(
-                PlayerErrors.visibleFailure(load.lastMpvError, currentUrl, PlaybackFailure.StreamUnavailable(item.triedUaFallback)),
-            )
+        if (!load.fileLoaded && !isLiveContent && isSessionLimitRefusal(load.lastMpvError)) {
+            if (load.expectingPlayback) handleBusyFilm(gen)
             return
         }
         // A catch-up asked for as `.m3u8` (the playlist's "Prefer HLS for catch-up") that the timeshift server
@@ -7101,6 +7222,7 @@ internal data class LoadState(
 )
 
 internal data class ItemState(
+    var sessionRetried: Boolean = false,
     var attemptedExternal: Boolean = false,
     @field:Volatile var retriedFilmOpen: Boolean = false,
     /** Silent auto-retry budget for a load that fails to start (cold-boot decoder-busy, a provider 5xx,

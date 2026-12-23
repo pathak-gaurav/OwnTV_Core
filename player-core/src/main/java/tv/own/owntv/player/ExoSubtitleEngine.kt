@@ -292,6 +292,8 @@ class ExoSubtitleEngine(
         override fun onPlaybackStateChanged(playbackState: Int) {
             callbacks.onBuffering(playbackState == Player.STATE_BUFFERING)
             if (playbackState == Player.STATE_READY) {
+                // A successful opening must not spend recovery for a later seek.
+                sessionRetried = false
                 emitPositionDuration()
                 if (!readyForVideo && !firstFrameSeen && hasVideoTrack && !audioOnly && !isArchiveItem) {
                     readyForVideo = true
@@ -369,10 +371,35 @@ class ExoSubtitleEngine(
                 (url?.startsWith("https://", true) == true || url?.startsWith("http://", true) == true)
             val unrecognized = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
             val relayed = directUrl != null && directUrl != url
-            val status = generateSequence<Throwable>(error) { it.cause }.take(10)
-                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+            val status = PlayerErrors.httpStatusOf(error)
             if (status != null && LiveStreamQuirks.isSessionLimit(status)) {
                 (directUrl ?: url)?.let { LiveStreamQuirks.rememberSessionLimit(it) }
+                if (!isArchiveItem && drmConfig == null && fallbackMode && p != null && url != null) {
+                    if (relayed) onDirectRetry?.invoke()
+                    streamingHttp.evictAll()
+                    if (!FilmNetwork.retryBusy(sessionRetried, filmReconnects)) {
+                        callbacks.onError(PlaybackFailure.AccountInUse)
+                        return
+                    }
+                    sessionRetried = true
+                    val retryUrl = directUrl ?: url
+                    currentUrl = retryUrl
+                    callbacks.onBuffering(true)
+                    // An errored player is idle. Reopen the original URL at the
+                    // requested position, without changing the UA or decoder.
+                    val resume = if (firstFrameSeen || seekedThisItem) pos else maxOf(pos, itemStartPosMs)
+                    val resumeInPlace = !relayed && firstFrameSeen && filmProbe != null
+                    val retry = Runnable {
+                        if (player !== p || currentUrl != retryUrl) return@Runnable
+                        pendingSessionRetry = null
+                        if (!resumeInPlace) p.setMediaItem(buildMediaItem(retryUrl), resume.coerceAtLeast(0L))
+                        armOpeningDeadline()
+                        p.prepare()
+                    }
+                    pendingSessionRetry = retry
+                    mainHandler.postDelayed(retry, FilmNetwork.SESSION_RELEASE_MS)
+                    return
+                }
             }
             val retryIdentity = status == 400 && allowBrowserRetry && httpHeaders.isEmpty() &&
                 (userAgent.isNullOrBlank() || learnedIdentity)
@@ -467,6 +494,7 @@ class ExoSubtitleEngine(
         pendingSubLang = subLang
         pendingSubTypeIndex = subTypeIndex
         subtitleApplied = false
+        cancelSessionRetry()
         firstFrameSeen = false
         candidateDecoder = null
         hasVideoTrack = true
@@ -682,6 +710,7 @@ class ExoSubtitleEngine(
     @Volatile var manifestType: tv.own.owntv.core.player.ManifestType? = null
     var allowBrowserRetry = false
     @Volatile private var filmProbe: FilmResponse? = null
+    @Volatile internal var opening: FocusedFilm? = null
     val decoderDetail: String
         get() = player?.videoFormat?.let { "${it.sampleMimeType} ${it.width}x${it.height}" }.orEmpty()
     var directUrl: String? = null
@@ -776,10 +805,21 @@ class ExoSubtitleEngine(
                 .readTimeout(secs.toLong(), java.util.concurrent.TimeUnit.SECONDS)
                 .build()
         } ?: streamingHttp.client
-        val filmClient = client.newBuilder().addInterceptor { chain ->
+        val filmBuilder = client.newBuilder()
+        // Match the original Media3 request before application interceptors add headers.
+        filmBuilder.interceptors().add(0, okhttp3.Interceptor { chain ->
             val probe = filmProbe
             val request = chain.request()
-            val response = chain.proceed(request)
+            val staged = if (probe?.matches(request) == true) opening else null
+            val response = staged?.take(request) ?: run {
+                if (staged != null && opening === staged) {
+                    staged.close()
+                    opening = null
+                }
+                if (probe != null && allowBrowserRetry && httpHeaders.isEmpty() && request.header("Range") != null)
+                    probe.range(request) { chain.proceed(it) }
+                else chain.proceed(request)
+            }
             if (probe != null && probe.matches(request) && response.isSuccessful) {
                 try {
                     probe.inspect(response)
@@ -790,7 +830,8 @@ class ExoSubtitleEngine(
                 }
             }
             response
-        }.build()
+        })
+        val filmClient = filmBuilder.build()
         val http = OkHttpDataSource.Factory(filmClient)
             .setUserAgent(HttpClient.DEFAULT_USER_AGENT)
             .setTransferListener(throughputTracker)
@@ -859,7 +900,27 @@ class ExoSubtitleEngine(
                     DefaultMediaSourceFactory(dataSource, extractors),
                     androidx.media3.exoplayer.hls.HlsMediaSource.Factory(dataSource)
                         .setPlaylistParserFactory(SdrVariants.ParserFactory { true }),
-                ) { preferSdr }.setDrmSessionManagerProvider(
+                ) { preferSdr }.setLoadErrorHandlingPolicy(
+                    object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+                        override fun getRetryDelayMsFor(
+                            info: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo,
+                        ): Long {
+                            // Retry a range on its existing loader before rebuilding any source.
+                            val code = PlayerErrors.httpStatusOf(info.exception)
+                            if (code == 458 || code == 460) {
+                                val spec = (info.exception as? androidx.media3.datasource.HttpDataSource.HttpDataSourceException)
+                                    ?.dataSpec ?: info.loadEventInfo.dataSpec
+                                if (spec.position > 0 && filmProbe?.isMovie(spec.uri.toString()) == true) {
+                                    streamingHttp.evictAll()
+                                    return FilmNetwork.rangeRetryMs(info.errorCount, filmReconnects)
+                                        ?: androidx.media3.common.C.TIME_UNSET
+                                }
+                                return androidx.media3.common.C.TIME_UNSET
+                            }
+                            return super.getRetryDelayMsFor(info)
+                        }
+                    },
+                ).setDrmSessionManagerProvider(
                     tv.own.owntv.core.drm.InlineClearKeyDrmProvider(
                         OkHttpDataSource.Factory(client).setUserAgent(HttpClient.DEFAULT_USER_AGENT),
                     ),
@@ -1082,6 +1143,15 @@ class ExoSubtitleEngine(
     @Volatile var filmReconnects: Int = 1
 
     /** In-place reopens this item has used, and the position of the last — reset on every [start]. */
+    private var sessionRetried = false
+    private var pendingSessionRetry: Runnable? = null
+
+    private fun cancelSessionRetry() {
+        pendingSessionRetry?.let { mainHandler.removeCallbacks(it) }
+        pendingSessionRetry = null
+        sessionRetried = false
+    }
+
     private var reconnectsUsed = 0
     private var reconnectAtMs = 0L
 
@@ -1432,6 +1502,9 @@ class ExoSubtitleEngine(
     /** Release media, decoder and audio resources. For adjacent Exo movies
      * the empty player may be reused if its renderer/network settings still match. */
     fun stop(keepIdle: Boolean = false) {
+        opening?.close()
+        opening = null
+        cancelSessionRetry()
         rememberFilmBitrate() // before the release below takes the formats with it
         surface = null
         noVideoWatchdog.disarm()

@@ -91,6 +91,16 @@ class MpvLoadOptionsTest {
     }
 
     @Test
+    fun `progressive movies use a smaller initial probe and a full recovery probe`() {
+        for (ext in listOf("mp4", "mkv")) {
+            val film = input(url = "http://panel.example/movie/1.$ext?t=2", live = false)
+            assertTrue(MpvLoadOptions.of(film).trimmed)
+            assertFalse(MpvLoadOptions.of(film.copy(forceFullProbe = true)).trimmed)
+            assertFalse(MpvLoadOptions.of(film.copy(detectFormat = true)).trimmed)
+        }
+    }
+
+    @Test
     fun `HLS, a known HLS host and a forced full probe all get the full probe`() {
         for (r in listOf(
             MpvLoadOptions.of(input(url = "http://panel.example/live/u/p/1.m3u8?t=1")),

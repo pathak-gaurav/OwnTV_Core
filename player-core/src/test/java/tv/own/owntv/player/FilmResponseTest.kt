@@ -21,6 +21,37 @@ class FilmResponseTest {
         assertFalse(probe.matches(request.newBuilder().url("$url.srt").build()))
     }
 
+    @Test fun seekUsesTheCurrentRedirectOnlyForValidatedVideoRanges() {
+        val probe = FilmResponse(url)
+        val edge = request.newBuilder().url("https://edge.example.test/film").build()
+        fun response(req: Request, code: Int) = Response.Builder().protocol(Protocol.HTTP_1_1)
+            .request(req).code(code).message("test")
+        fun open() {
+            response(edge, 200).priorResponse(response(request, 302).build())
+                .body(ByteArray(1000).toResponseBody()).build().use(probe::inspect)
+        }
+        open()
+        val seek = request.newBuilder().header("Range", "bytes=500-").build()
+        fun fetch(req: Request) = response(req, 206).header("Content-Range", "bytes 500-999/1000")
+            .body(ByteArray(500).toResponseBody()).build()
+        probe.range(seek, ::fetch).use { assertEquals(edge.url, it.request.url) }
+        probe.range(seek.newBuilder().header("Authorization", "private").build(), ::fetch).use {
+            assertEquals(request.url, it.request.url)
+        }
+        var calls = 0
+        probe.range(seek) { req ->
+            calls++
+            response(req, 458).body(ByteArray(0).toResponseBody()).build()
+        }.use { assertEquals(458, it.code) }
+        assertEquals(1, calls)
+        probe.range(seek, ::fetch).use { assertEquals(request.url, it.request.url) }
+        open()
+        probe.range(seek) { req ->
+            if (req.url == edge.url) fetch(req).newBuilder().header("Content-Range", "bytes 0-499/1000").build()
+            else fetch(req)
+        }.use { assertEquals(request.url, it.request.url) }
+    }
+
     @Test fun sniffWithoutConsumingMedia() {
         val probe = FilmResponse(url)
         for ((body, expected) in listOf(

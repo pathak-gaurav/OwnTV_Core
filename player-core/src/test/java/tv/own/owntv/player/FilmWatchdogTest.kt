@@ -51,6 +51,29 @@ class FilmWatchdogTest {
     }
 
     @Test
+    fun `resuming allows codec warmup but a buffering first frame cannot wait forever`() = runBlocking {
+        assertEquals(9_000L, FilmWatchdog.decoderGrace(true))
+        assertEquals(4_000L, FilmWatchdog.decoderGrace(false))
+        val t = tick(heightPx = 2160, positionMs = 275000, elapsedMs = 20_000, fileLoaded = true, buffering = true)
+        assertEquals(Step.WAIT, FilmWatchdog().step(t.copy(playing = false), bitrate))
+        assertEquals(Step.FROZEN_RESET, FilmWatchdog().step(t, bitrate))
+        assertEquals(Step.FROZEN_AGAIN, FilmWatchdog().step(t.copy(triedFrozenReset = true), bitrate))
+    }
+
+    @Test
+    fun `4K handoff measures movement from the earlier keyframe instead of resetting a running decoder`() = runBlocking {
+        val w = FilmWatchdog()
+        val t = tick(now = 1000, heightPx = 2160, fileLoaded = true, positionMs = 369000)
+        assertEquals(Step.WAIT, w.step(t, bitrate))
+        assertEquals(Step.WAIT, w.step(t.copy(now = 9000), bitrate))
+        assertEquals(Step.WAIT, w.step(t.copy(now = 10000, positionMs = 365000), bitrate))
+        assertEquals(Step.PLAYING, w.step(t.copy(now = 13000, positionMs = 368000), bitrate))
+        val stuck = FilmWatchdog()
+        stuck.step(t, bitrate)
+        assertEquals(Step.FROZEN_RESET, stuck.step(t.copy(now = 16000), bitrate))
+    }
+
+    @Test
     fun `paused or buffering restarts the frozen count`() = runBlocking {
         val w = FilmWatchdog()
         w.step(tick(now = 0, heightPx = 720), bitrate)
@@ -63,10 +86,20 @@ class FilmWatchdogTest {
     @Test
     fun `an item with no video track stands down once audio plays`() = runBlocking {
         val t = tick(elapsedMs = 5_001, positionMs = 1, fileLoaded = true, decoderHadTime = true, noVideoTrack = true)
-        assertEquals(Step.NO_VIDEO_TRACK, FilmWatchdog().step(t, noBitrate))
+        val watchdog = FilmWatchdog()
+        assertEquals(Step.WAIT, watchdog.step(t.copy(elapsedMs = 4_001, positionMs = 0), noBitrate))
+        assertEquals(Step.NO_VIDEO_TRACK, watchdog.step(t, noBitrate))
         // Not before 5 s, and not before the clock moves: then the stages below judge it.
         assertEquals(Step.WAIT, FilmWatchdog().step(t.copy(elapsedMs = 5_000, decoderHadTime = false), noBitrate))
         assertEquals(Step.LOADED_NO_METADATA, FilmWatchdog().step(t.copy(positionMs = 0, elapsedMs = 6_001), noBitrate))
+    }
+
+    @Test
+    fun `a saved movie timestamp does not prove audio is advancing`() = runBlocking {
+        val watchdog = FilmWatchdog()
+        val frozen = tick(elapsedMs = 5_001, positionMs = 226_235, fileLoaded = true, decoderHadTime = true, noVideoTrack = true)
+        assertEquals(Step.WAIT, watchdog.step(frozen, noBitrate))
+        assertEquals(Step.LOADED_NO_METADATA, watchdog.step(frozen.copy(elapsedMs = 6_001), noBitrate))
     }
 
     @Test

@@ -14,6 +14,33 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class FilmRelayTest {
+    @Test fun focusedMovieReusesOneContinuousGet() {
+        Origin().use { origin ->
+            FocusedFilm(client, origin.url, "agent").use { warm ->
+                val req = Request.Builder().url(origin.url).header("User-Agent", "agent")
+                    .header("Icy-MetaData", "1").header("Accept-Encoding", "identity").build()
+                assertNull(warm.take(req.newBuilder().header("Icy-MetaData", "0").build()))
+                assertNull(warm.take(req.newBuilder().url(origin.url + "?other").build()))
+                assertNull(warm.take(req.newBuilder().header("Range", "bytes=100-").build()))
+                assertNull(warm.take(req.newBuilder().header("User-Agent", "other").build()))
+                assertNull(warm.take(req.newBuilder().header("Authorization", "other").build()))
+                warm.take(req)!!.use { assertArrayEquals(data, it.body.bytes()) }
+                assertNull(warm.take(req))
+                assertEquals(listOf(0), origin.starts.toList())
+            }
+        }
+    }
+
+    @Test fun abandonedMovieCannotBeReused() {
+        Origin("split").use { origin ->
+            val warm = FocusedFilm(client, origin.url, "agent")
+            assertTrue(origin.entered.await(3, TimeUnit.SECONDS))
+            warm.close()
+            val req = Request.Builder().url(origin.url).header("User-Agent", "agent").build()
+            assertNull(warm.take(req))
+        }
+    }
+
     private val client = OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build()
     private val data = ByteArray(1_400_090) { (it % 251).toByte() }.apply { "ftyp".toByteArray().copyInto(this, 4) }
     private inner class Origin(val mode: String = "", payload: ByteArray? = null) : Closeable {

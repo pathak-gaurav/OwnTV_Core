@@ -16,8 +16,28 @@ import tv.own.owntv.core.player.PlayerBudget
  */
 internal object FilmNetwork {
 
-    /** mpv's own wait on a silent server, which Auto keeps. ExoPlayer's is its HTTP client's. */
-    const val MPV_AUTO_TIMEOUT_SECS = 60
+    /** Bound a silent VOD read without reducing the forward cache or changing explicit timeouts. */
+    const val MPV_AUTO_TIMEOUT_SECS = 12
+
+    // One bounded wait for the previous HTTP session to be released. Never
+    // treat a busy response as proof that a video decoder failed.
+    const val SESSION_RELEASE_MS = 2_000L
+
+    fun retryBusy(used: Boolean, budget: Int): Boolean = !used && budget > 0
+
+    // A seek must retry the interrupted range, not prepare a new media item at byte zero.
+    // The loader cancels its delayed retry automatically if the user seeks again.
+    fun rangeRetryMs(errorCount: Int, budget: Int): Long? =
+        if (budget > 0 && errorCount == 1) SESSION_RELEASE_MS else null
+
+    fun scrubDelayMs(repeated: Boolean, position: Long, buffered: Long, target: Long): Long = when {
+        target in position..buffered -> 110L
+        repeated -> 1_050L
+        else -> 250L
+    }
+
+    fun handoffDelay(singleSession: Boolean): Long =
+        if (singleSession) SESSION_RELEASE_MS else OwnTVPlayer.DECODER_RELEASE_MS
 
     /** Playback since the last reopen that gives the reconnect budget back — live's rule too. */
     const val HEALTHY_MS = 60_000L

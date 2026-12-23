@@ -145,8 +145,11 @@ internal object MpvLoadOptions {
         // cannot open without it, and mpv then drops to software decode on its own, without a word to us —
         // every catch-up on that panel ran in software. The full probe reads
         // on to the first keyframe; an archive is not zapped, so the extra second is not paid per press.
-        val trim = rawTs && !i.forceFullProbe && !i.archive
-        val demuxerOptions = OwnTVPlayer.demuxerLavfOptionsFor(trimmedRawTsProbe = trim, tolerant = i.tolerant)
+        val fastMovie = !i.live && !i.archive && !i.forceFullProbe && !i.detectFormat &&
+            (lower.startsWith("http://") || lower.startsWith("https://")) &&
+            lower.substringBefore('?').substringAfterLast('.') in setOf("mp4", "mkv")
+        val trim = (rawTs || fastMovie) && !i.forceFullProbe && !i.archive
+        val demuxerOptions = OwnTVPlayer.demuxerLavfOptionsFor(trimmedRawTsProbe = trim && rawTs, tolerant = i.tolerant)
         if (i.archive && rawTs) {
             // An archive also needs to read further than the full probe's default 5 s of stream time: on a
             // channel whose keyframes are further apart than that (an HEVC news channel), the probe ended

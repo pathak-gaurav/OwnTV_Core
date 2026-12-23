@@ -11,10 +11,30 @@ class FilmNetworkTest {
     private val lowSpec = PlayerBudget("48MiB", "16MiB", readaheadSecs = "10", cacheSecs = "30", lowSpec = true)
 
     @Test
-    fun `Auto increases forward duration and keeps the existing timeout`() {
+    fun `Auto keeps a deep buffer but bounds silent reads`() {
         assertEquals(60, FilmNetwork.bufferSecs(0, lowSpec))
         assertEquals("60", FilmNetwork.readaheadSecs(0, lowSpec))
-        assertEquals(60, FilmNetwork.mpvTimeoutSecs(0))
+        assertEquals(12, FilmNetwork.mpvTimeoutSecs(0))
+    }
+
+    @Test
+    fun `busy sessions get one delay and respect disabled retries`() {
+        assertEquals(true, FilmNetwork.retryBusy(false, 1))
+        assertEquals(false, FilmNetwork.retryBusy(true, 5))
+        assertEquals(false, FilmNetwork.retryBusy(false, 0))
+        assertEquals(2000L, FilmNetwork.handoffDelay(true))
+        assertEquals(OwnTVPlayer.DECODER_RELEASE_MS, FilmNetwork.handoffDelay(false))
+    }
+
+    @Test
+    fun `repeated remote seeks settle once but buffered jumps stay quick`() {
+        assertEquals(110L, FilmNetwork.scrubDelayMs(true, 0, 80_000, 30_000))
+        assertEquals(250L, FilmNetwork.scrubDelayMs(false, 0, 80_000, 290_123))
+        assertEquals(1050L, FilmNetwork.scrubDelayMs(true, 290_123, 320_000, 625_718))
+        assertEquals(1050L, FilmNetwork.scrubDelayMs(true, 290_123, 320_000, 90_000))
+        assertEquals(2000L, FilmNetwork.rangeRetryMs(1, 1))
+        assertNull(FilmNetwork.rangeRetryMs(2, 1))
+        assertNull(FilmNetwork.rangeRetryMs(1, 0))
     }
 
     @Test

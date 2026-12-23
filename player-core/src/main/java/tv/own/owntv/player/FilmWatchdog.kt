@@ -63,10 +63,15 @@ internal class FilmWatchdog {
         private set
 
     private var stillSince = 0L
+    private var previousAudioPosition: Long? = null
+    private var lastFramePosition = -1L
 
     companion object {
         /** Measured on a real panel, a healthy file or archive opens in 1.5–2.1 s. */
         const val OPEN_TIMEOUT_MS = 10_000L
+
+        fun decoderGrace(resumedFilm: Boolean): Long =
+            if (resumedFilm) 9_000L else OwnTVPlayer.DECODER_GRACE_AFTER_LOAD_MS
 
         /**
          * A catch-up asked for as HLS: the timeshift server builds the whole playlist before answering —
@@ -82,17 +87,33 @@ internal class FilmWatchdog {
             // The picture opened. Stand down once playback has really moved; until then, catch the load
             // that froze on its first frame — no sound, the clock stuck at the start and nothing ever
             // reported.
-            if (openedAtPos < 0) openedAtPos = t.positionMs
+            // A keyframe resume reports the requested timestamp first, then
+            // the earlier sync sample. Measure progress from the actual frame.
+            if (openedAtPos < 0 || t.positionMs < openedAtPos) openedAtPos = t.positionMs
+            if (t.positionMs != lastFramePosition) {
+                lastFramePosition = t.positionMs
+                stillSince = 0L
+            }
             if (t.positionMs > openedAtPos + OwnTVPlayer.FROZEN_START_PROOF_MS) return Step.PLAYING
-            if (!t.playing || t.buffering) { stillSince = 0L; return Step.WAIT }
+            if (!t.playing) { stillSince = 0L; return Step.WAIT }
+            if (t.buffering) {
+                stillSince = 0L
+                if (t.archive || !t.fileLoaded || t.elapsedMs < 20_000) return Step.WAIT
+                return if (t.triedFrozenReset) Step.FROZEN_AGAIN else Step.FROZEN_RESET
+            }
             if (stillSince == 0L) stillSince = t.now
             stillForMs = t.now - stillSince
-            if (stillForMs < OwnTVPlayer.FROZEN_START_MS) return Step.WAIT
+            val deadline = if (t.heightPx > 1080 && t.fileLoaded && !t.archive) 15_000L else OwnTVPlayer.FROZEN_START_MS
+            if (stillForMs < deadline) return Step.WAIT
             return if (!t.triedFrozenReset) Step.FROZEN_RESET else Step.FROZEN_AGAIN
         }
         // Nothing below can judge an item that has no video track at all: it loads with no height and no
         // bitrate — stage 2's and stage 3's signature. Only stand down once audio is demonstrably progressing.
-        if (t.fileLoaded && t.elapsedMs > 5_000 && t.positionMs > 0 && t.noVideoTrack) return Step.NO_VIDEO_TRACK
+        // A resumed movie can already have a positive clock before mpv decodes anything.
+        val previous = previousAudioPosition
+        previousAudioPosition = if (t.fileLoaded && t.noVideoTrack) t.positionMs else null
+        if (previousAudioPosition != null && previous != null && t.elapsedMs > 5_000 &&
+            t.positionMs > previous && previous >= 0L) return Step.NO_VIDEO_TRACK
         if (!t.fileLoaded && t.sessionRefused) return Step.SESSION_REFUSED
         if (!t.fileLoaded && t.elapsedMs > t.openTimeoutMs) return if (!t.triedOpenReset) Step.OPEN_RESET else Step.OPEN_AGAIN
         if (t.fileLoaded && t.elapsedMs > 6_000 && t.decoderHadTime && !bitrateKnown()) return Step.LOADED_NO_METADATA
